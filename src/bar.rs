@@ -52,6 +52,12 @@ const DESKTOP_W: i32 = 8;
 const KBD_W: i32 = 40;
 const KBD_H_V: i32 = 40;
 
+/// Nachricht hinter SHQueryUserNotificationState an Shell_TrayWnd (WM_USER + 0xEF).
+const WM_QUERY_NOTIFY_STATE: u32 = 0x4EF;
+/// QUERY_USER_NOTIFICATION_STATE: Vollbild-App im Vordergrund.
+const QUNS_BUSY: LRESULT = 2;
+/// QUERY_USER_NOTIFICATION_STATE: Benachrichtigungen erlaubt.
+const QUNS_ACCEPTS_NOTIFICATIONS: LRESULT = 5;
 // WM_APP statt WM_USER: Fremde Tools schicken Shell_TrayWnd eigene WM_USER-Nachrichten.
 const WM_APPBAR: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -4616,6 +4622,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         return 0;
     }
     match msg {
+        // SHQueryUserNotificationState fragt Shell_TrayWnd. Ohne Antwort halten
+        // Apps (z. B. Discord) Benachrichtigungen für aus und senden keine Toasts.
+        WM_QUERY_NOTIFY_STATE => {
+            let ex = tray::explorer_tray(hwnd);
+            if !ex.is_null() {
+                // Explorer kennt Präsentationsmodus und Ruhezeiten: seine Antwort gilt.
+                let mut result: usize = 0;
+                if SendMessageTimeoutW(ex, msg, wp, lp, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 500, &mut result) != 0 {
+                    return result as LRESULT;
+                }
+            }
+            // Kein Explorer (Shell-Modus): Vollbild heißt "beschäftigt", sonst "nimmt an".
+            if with(|s| s.fullscreen).unwrap_or(false) { QUNS_BUSY } else { QUNS_ACCEPTS_NOTIFICATIONS }
+        }
         WM_COPYDATA => {
             prof(7);
             if let Some((r, change)) = tray::handle_copydata(lp) {
