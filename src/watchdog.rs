@@ -59,7 +59,12 @@ pub fn spawn() {
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
     let Ok(me) = std::env::current_exe() else { return };
     let pid = std::process::id().to_string();
-    let start = |flags| std::process::Command::new(&me).args(["--watchdog", &pid]).creation_flags(flags).spawn();
+    let start = |flags| {
+        let mut cmd = std::process::Command::new(&me);
+        cmd.args(["--watchdog", &pid]).creation_flags(flags);
+        crate::shellmode::child_env(&mut cmd);
+        cmd.spawn()
+    };
     if start(CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(0)).is_err() {
         log("Wächter konnte nicht gestartet werden");
     }
@@ -203,7 +208,7 @@ pub unsafe fn run(pid: u32) {
             Outcome::MutexBusy => {
                 if !prev.is_null() && WaitForSingleObject(prev, OLD_EXIT_WAIT_MS) != WAIT_OBJECT_0 {
                     log("Wächter: vorige Instanz endet nicht – Windows-Taskleiste wird wiederhergestellt");
-                    crate::shell::restore();
+                    give_up();
                     return;
                 }
                 // Die vorige ist weg und der Mutex trotzdem belegt: Eine andere
@@ -228,18 +233,26 @@ pub unsafe fn run(pid: u32) {
         // --install/--uninstall/--restore beenden Lightbar gerade bewusst.
         if crate::shell::no_restart_requested() {
             log(&format!("Wächter: {reason} – Beenden durch Installation/Wiederherstellung, kein Neustart"));
+            if crate::shellmode::active() {
+                crate::shellmode::start_explorer();
+            }
             return;
         }
         if !allow_restart() {
             log(&format!("Wächter: {reason} – zu viele Neustarts, Windows-Taskleiste wird wiederhergestellt"));
-            crate::shell::restore();
+            give_up();
             return;
         }
         log(&format!("Wächter: {reason} – starte Lightbar neu"));
-        let child = std::env::current_exe().and_then(|me| std::process::Command::new(me).env(WATCHED, "1").spawn());
+        let child = std::env::current_exe().and_then(|me| {
+            let mut cmd = std::process::Command::new(me);
+            cmd.env(WATCHED, "1");
+            crate::shellmode::child_env(&mut cmd);
+            cmd.spawn()
+        });
         let Ok(child) = child else {
             log("Wächter: Neustart fehlgeschlagen, Windows-Taskleiste wird wiederhergestellt");
-            crate::shell::restore();
+            give_up();
             return;
         };
         pid = child.id();
@@ -252,3 +265,11 @@ pub unsafe fn run(pid: u32) {
 /// So lange wartet der Wächter höchstens darauf, dass die vorige Instanz den
 /// Mutex freigibt (5 min).
 const OLD_EXIT_WAIT_MS: u32 = 300_000;
+
+/// Aufgeben: Windows-Taskleiste zurück, im Shell-Test Explorer wieder starten.
+unsafe fn give_up() {
+    crate::shell::restore();
+    if crate::shellmode::active() {
+        crate::shellmode::start_explorer();
+    }
+}

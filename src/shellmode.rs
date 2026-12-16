@@ -1,0 +1,190 @@
+//! Shell-Testmodus (`--shell-test`): Lightbar als einzige Shell dieser
+//! Sitzung, ohne Explorer – aber ohne jede Änderung an der Registry.
+//!
+//! - Beim Start wird Explorers Shell regulär beendet (dieselbe Nachricht wie
+//!   "Explorer beenden" im Kontextmenü der Taskleiste mit Strg+Umschalt). Ein
+//!   reguläres Ende startet Winlogon nicht neu.
+//! - ShellExperienceHost (zeichnet Toasts und das Benachrichtigungscenter)
+//!   wird geprüft und, falls er fehlt, gestartet.
+//! - Endet Lightbar regulär, startet es Explorer wieder. Stürzt es ab, startet
+//!   der Wächter Lightbar neu (wieder im Testmodus); gibt er auf, startet er
+//!   Explorer. Notfalls: Strg+Umschalt+Esc → Neuen Task ausführen → explorer.exe.
+//!
+//! Der Modus wird über eine Umgebungsvariable an Wächter und Neustarts
+//! weitergegeben, nicht an Programme, die Lightbar startet.
+
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::{log, w16};
+
+pub const ARG: &str = "--shell-test";
+/// Umgebungsvariable für Wächter und vom Wächter neu gestartete Instanzen.
+pub const ENV: &str = "LIGHTBAR_SHELL_TEST";
+
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Explorers "Explorer beenden" (WM_USER + 436 an Shell_TrayWnd).
+const WM_EXIT_EXPLORER: u32 = 0x5B4;
+/// So lange darf Explorer zum Beenden brauchen.
+const EXIT_WAIT_MS: u32 = 10_000;
+
+/// Beim Start: Testmodus aus Argument oder Umgebung übernehmen. Die
+/// Umgebungsvariable wird danach entfernt; `child_env` setzt sie gezielt.
+pub fn init() {
+    let on = std::env::args().nth(1).as_deref() == Some(ARG) || std::env::var_os(ENV).is_some();
+    std::env::remove_var(ENV);
+    ACTIVE.store(on, Ordering::Relaxed);
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Für Wächter und Neustarts: Testmodus weitergeben.
+pub fn child_env(cmd: &mut std::process::Command) {
+    if active() {
+        cmd.env(ENV, "1");
+    }
+}
+
+/// Explorers Shell_TrayWnd (nicht unseres; `ours` darf null sein).
+unsafe fn explorer_tray(ours: HWND) -> HWND {
+    let class = w16("Shell_TrayWnd");
+    let mut h = null_mut();
+    loop {
+        h = FindWindowExW(null_mut(), h, class.as_ptr(), null());
+        if h.is_null() || (h != ours && !is_lightbar(h)) {
+            return h;
+        }
+    }
+}
+
+unsafe fn is_lightbar(h: HWND) -> bool {
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    pid == GetCurrentProcessId() || process_name(pid).is_some_and(|n| n == "lightbar.exe")
+}
+
+unsafe fn process_name(pid: u32) -> Option<String> {
+    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if proc.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+    CloseHandle(proc);
+    if ok == 0 {
+        return None;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
+    Some(path.rsplit('\\').next().unwrap_or(&path).to_string())
+}
+
+/// Explorers Shell regulär beenden und darauf warten (kein Abfragen im Takt:
+/// Warten auf das Prozess-Handle). `true`, wenn danach keine Explorer-Shell
+/// mehr läuft – auch, wenn schon keine lief (Neustart durch den Wächter).
+pub unsafe fn stop_explorer(ours: HWND) -> bool {
+    let ex = explorer_tray(ours);
+    if ex.is_null() {
+        return true;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(ex, &mut pid);
+    let proc = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    if PostMessageW(ex, WM_EXIT_EXPLORER, 0, 0) == 0 {
+        if !proc.is_null() {
+            CloseHandle(proc);
+        }
+        log(&format!("Shell-Test: Explorer ließ sich nicht beenden (Fehler {})", GetLastError()));
+        return false;
+    }
+    let done = !proc.is_null() && WaitForSingleObject(proc, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+    if !proc.is_null() {
+        CloseHandle(proc);
+    }
+    let gone = done || explorer_tray(ours).is_null();
+    log(&format!("Shell-Test: Explorer beendet: {gone}"));
+    gone
+}
+
+/// Explorer als Shell starten, falls keine Explorer-Shell läuft.
+pub unsafe fn start_explorer() {
+    if !explorer_tray(null_mut()).is_null() {
+        return;
+    }
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let exe = std::path::Path::new(&windir).join("explorer.exe");
+    match std::process::Command::new(&exe).spawn() {
+        Ok(_) => log("Shell-Test: Explorer wieder gestartet"),
+        Err(e) => log(&format!("Shell-Test: Explorer konnte nicht gestartet werden ({e})")),
+    }
+}
+
+/// Läuft ein Prozess dieses Namens in unserer Sitzung?
+unsafe fn running_in_session(name: &str) -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut mine = 0u32;
+    if ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) == 0 {
+        return false;
+    }
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut e: PROCESSENTRY32W = std::mem::zeroed();
+    e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = false;
+    let mut ok = Process32FirstW(snap, &mut e) != 0;
+    while ok && !found {
+        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name) {
+            let mut s = 0u32;
+            found = ProcessIdToSessionId(e.th32ProcessID, &mut s) != 0 && s == mine;
+        }
+        ok = Process32NextW(snap, &mut e) != 0;
+    }
+    CloseHandle(snap);
+    found
+}
+
+/// App-ID des ShellExperienceHost (Toasts, Benachrichtigungscenter).
+const EXPERIENCE_HOST_AUMID: &str = "Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy!App";
+
+/// Toasts zeichnet ShellExperienceHost, nicht Explorer. Läuft er nicht,
+/// über den Aktivierungsdienst starten. Ergebnis landet im Protokoll, damit
+/// der Test auf echter Hardware zeigt, ob das reicht.
+pub unsafe fn ensure_experience_host() {
+    if running_in_session("ShellExperienceHost.exe") {
+        log("Shell-Test: ShellExperienceHost läuft");
+        return;
+    }
+    use windows::core::HSTRING;
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
+    let result = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+        .and_then(|m| m.ActivateApplication(&HSTRING::from(EXPERIENCE_HOST_AUMID), &HSTRING::new(), AO_NONE));
+    match result {
+        Ok(pid) => log(&format!("Shell-Test: ShellExperienceHost gestartet (PID {pid})")),
+        Err(e) => log(&format!("Shell-Test: ShellExperienceHost nicht startbar (0x{:08X})", e.code().0)),
+    }
+}
+
+/// Nach dem Anlegen der Leiste: Explorer beenden, Toast-Host sicherstellen,
+/// Tray-Programme ihre Symbole bei uns anmelden lassen. `false`, wenn
+/// Explorer nicht endete – dann läuft Lightbar wie gewohnt daneben weiter.
+pub unsafe fn enter(ours: HWND) -> bool {
+    if !stop_explorer(ours) {
+        ACTIVE.store(false, Ordering::Relaxed);
+        return false;
+    }
+    ensure_experience_host();
+    crate::shell::announce_tray();
+    true
+}

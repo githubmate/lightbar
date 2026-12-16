@@ -26,6 +26,7 @@ mod preview;
 mod quick;
 mod settings;
 mod shell;
+mod shellmode;
 mod start;
 mod taskband;
 mod status;
@@ -86,6 +87,8 @@ fn main() {
         }
         // Merker des Ausbruchs nicht an von hier gestartete Programme vererben.
         std::env::remove_var(shell::MARKER);
+        // --shell-test (auch für Wächter und Neustarts, siehe `shellmode`).
+        shellmode::init();
         // Diagnose: Index-Suche ohne Oberfläche, Ergebnis nach %APPDATA%\Lightbar\search-test.txt.
         if std::env::args().nth(1).as_deref() == Some("--search-test") {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -202,7 +205,10 @@ fn main() {
         }
         std::env::remove_var(watchdog::WATCHED);
         let t0 = std::time::Instant::now();
-        shell::wait_for_explorer(std::time::Duration::from_secs(30));
+        // Im Shell-Test nach einem Neustart läuft bewusst kein Explorer.
+        if !shellmode::active() {
+            shell::wait_for_explorer(std::time::Duration::from_secs(30));
+        }
         util::log(&format!("Start {} (auf Explorer gewartet: {} ms)", env!("CARGO_PKG_VERSION"), t0.elapsed().as_millis()));
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         dark_menus();
@@ -212,6 +218,9 @@ fn main() {
             util::log("Leiste konnte nicht angelegt werden – Ende, Windows-Taskleiste wiederhergestellt");
             // Evtl. hat eine abgestürzte Vorgängerin Explorers Leiste versteckt.
             shell::restore();
+            if shellmode::active() {
+                shellmode::start_explorer();
+            }
             return;
         }
         taskband::create(inst, bar::hwnd());
@@ -222,7 +231,11 @@ fn main() {
         calendar::create(inst);
         tray::create_overflow(inst);
         keyhook::spawn();
-        shell::takeover();
+        // Shell-Test: Explorer beenden statt verstecken (keine Registry-Änderung).
+        // Endet Explorer nicht, läuft Lightbar wie gewohnt daneben.
+        if !(shellmode::active() && shellmode::enter(bar::hwnd())) {
+            shell::takeover();
+        }
         bar::schedule_rehide();
 
         let mut msg: MSG = zeroed();
@@ -232,6 +245,10 @@ fn main() {
         }
         // Tray-Icons zurück an Explorer.
         tray::announce();
+        // Shell-Test: Explorer wieder als Shell starten.
+        if shellmode::active() {
+            shellmode::start_explorer();
+        }
         // Sofort beenden: Das Freigeben der Shell-Objekte (App-Katalog, COM)
         // beim regulären Prozessende kann blockieren – dann hinge ein
         // fensterloser Prozess herum und hielte die exe gesperrt. Zu sichern
