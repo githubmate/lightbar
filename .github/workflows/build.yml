@@ -42,14 +42,14 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          $flag = if ('${{ matrix.profile }}' -eq 'release') { '--release' } else { '' }
-          cargo build --locked --target $env:TARGET $flag
+          $flag = @(if ('${{ matrix.profile }}' -eq 'release') { '--release' })
+          cargo build --locked --target $env:TARGET @flag
 
       - name: Unit tests
         shell: pwsh
         run: |
-          $flag = if ('${{ matrix.profile }}' -eq 'release') { '--release' } else { '' }
-          cargo test --locked --target $env:TARGET $flag
+          $flag = @(if ('${{ matrix.profile }}' -eq 'release') { '--release' })
+          cargo test --locked --target $env:TARGET @flag
 
       # Correctness and suspicious lints fail the build; style lints are
       # reported only (upstream code has some, fixed separately).
