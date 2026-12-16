@@ -120,8 +120,11 @@ pub unsafe fn start_explorer() {
     }
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let exe = std::path::Path::new(&windir).join("explorer.exe");
+    // Welche explorer.exe noch laufen, hilft beim Deuten: Eine verbliebene
+    // (Ordnerfenster) kann den Start an sich ziehen, statt eine Shell zu werden.
+    let others = running_in_session("explorer.exe");
     match std::process::Command::new(&exe).spawn() {
-        Ok(_) => log("Shell-Test: Explorer wieder gestartet"),
+        Ok(_) => log(&format!("Shell-Test: Explorer wieder gestartet (andere explorer.exe liefen: {others})")),
         Err(e) => log(&format!("Shell-Test: Explorer konnte nicht gestartet werden ({e})")),
     }
 }

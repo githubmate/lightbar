@@ -671,3 +671,24 @@ mod tests {
         assert_eq!(c.get(&"c"), Some(&3));
     }
 }
+
+/// Shell-Element (Parsing-Name, z. B. `shell:AppsFolder\<AUMID>`) mit einem
+/// Verb ausführen, ohne den Umweg über explorer.exe. `false` bei Fehler.
+pub unsafe fn open_parsing(parsing: &str, verb: &str) -> bool {
+    use windows::Win32::UI::Shell::SHParseDisplayName;
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW};
+    let mut pidl = std::ptr::null_mut();
+    if SHParseDisplayName(&windows::core::HSTRING::from(parsing), None, &mut pidl, 0, None).is_err() || pidl.is_null() {
+        return false;
+    }
+    let v = w16(verb);
+    let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_IDLIST | SEE_MASK_INVOKEIDLIST;
+    info.lpIDList = pidl as *mut _;
+    info.lpVerb = v.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    let ok = ShellExecuteExW(&mut info) != 0;
+    windows::Win32::System::Com::CoTaskMemFree(Some(pidl as _));
+    ok
+}

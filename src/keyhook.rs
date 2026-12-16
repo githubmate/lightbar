@@ -28,6 +28,7 @@ const VK_MASK: VIRTUAL_KEY = 0xE8;
 const VK_KEY_S: u16 = b'S' as u16;
 const VK_KEY_X: u16 = b'X' as u16;
 const VK_KEY_A: u16 = b'A' as u16;
+const VK_KEY_N: u16 = b'N' as u16;
 const VK_KEY_T: u16 = b'T' as u16;
 const VK_KEY_B: u16 = b'B' as u16;
 
@@ -52,10 +53,15 @@ unsafe fn modifiers() -> (bool, bool, bool) {
 
 /// Win+Taste → (Zielfenster, Nachricht, wParam), `None` = an Windows durchlassen.
 unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usize)> {
-    Some(match action(vk, mods)? {
+    let a = action(vk, mods)?;
+    if a == Action::Notifications && !crate::shellmode::active() {
+        return None;
+    }
+    Some(match a {
         Action::Search => (start::hwnd(), start::WM_TOGGLE, 1),
         Action::WinX => (bar::hwnd(), bar::WM_BAR_WINX, 0),
         Action::Quick => (bar::hwnd(), bar::WM_BAR_QUICK, 0),
+        Action::Notifications => (bar::hwnd(), bar::WM_BAR_NOTIFICATIONS, 0),
         Action::FocusTasks => (bar::hwnd(), bar::WM_BAR_FOCUS, 0),
         Action::FocusTray => (bar::hwnd(), bar::WM_BAR_TRAYFOCUS, 0),
         Action::App(n) => (bar::hwnd(), bar::WM_BAR_NUM, n),
@@ -70,6 +76,8 @@ enum Action {
     Search,
     WinX,
     Quick,
+    /// Win+N: nur im Shell-Test (sonst bedient Explorer das Kürzel).
+    Notifications,
     FocusTasks,
     FocusTray,
     App(usize),
@@ -92,6 +100,7 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             VK_KEY_S => Action::Search,
             VK_KEY_X => Action::WinX,
             VK_KEY_A => Action::Quick,
+            VK_KEY_N => Action::Notifications,
             VK_KEY_T => Action::FocusTasks,
             VK_KEY_B => Action::FocusTray,
             _ => Action::App(nth?),

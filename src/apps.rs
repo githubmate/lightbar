@@ -98,8 +98,15 @@ unsafe fn display(item: &IShellItem, kind: SIGDN) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
+/// App aus dem Katalog starten. Direkt über das Shell-Element (im eigenen
+/// Prozess), nicht über `explorer.exe shell:AppsFolder\…`: Ohne laufende
+/// Explorer-Shell meldet das "Klasse nicht registriert".
 pub fn launch(id: &str) {
-    unsafe { shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL) }
+    unsafe {
+        if !crate::util::open_parsing(&format!("shell:AppsFolder\\{id}"), "open") {
+            shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL)
+        }
+    }
 }
 
 /// exe hinter einer Desktop-App (für Anheften, Admin-Start, Speicherort).

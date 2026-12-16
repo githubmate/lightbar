@@ -104,6 +104,8 @@ pub unsafe fn schedule_rehide() {
 pub const WM_BAR_WINX: u32 = WM_APP + 30;
 pub const WM_BAR_NUM: u32 = WM_APP + 31;
 pub const WM_BAR_QUICK: u32 = WM_APP + 32;
+/// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
+pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_INVOKE: u32 = WM_APP + 34;
 pub const WM_BAR_FOCUS: u32 = WM_APP + 35;
 /// Lautstärke/Netz/Akku geändert (gepostet aus status).
@@ -992,7 +994,8 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
         // Suche und Aufgabenansicht nur auf der Hauptleiste (wie bei Windows
         // zeigen Zweitleisten nur Start und Apps).
         search: if primary && settings.taskbar_search { crate::display::search_mode() } else { 0 },
-        task_view: primary && crate::display::task_view_button(),
+        // Die Aufgabenansicht gehört zu Explorer: im Shell-Test kein Knopf.
+        task_view: primary && crate::display::task_view_button() && !crate::shellmode::active(),
         clock_w: crate::clockfmt::width(&clock_spec(&settings, vertical), &clock_font(&settings, size), dpi) + 2 * CLOCK_PAD,
     });
     if primary {
@@ -1436,7 +1439,9 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
             if !files.is_empty() {
                 activate_for_files(id, files);
             } else if admin {
-                shell_exec("runas", &format!("shell:AppsFolder\\{id}"), "");
+                if !crate::util::open_parsing(&format!("shell:AppsFolder\\{id}"), "runas") {
+                    shell_exec("runas", &format!("shell:AppsFolder\\{id}"), "");
+                }
             } else {
                 crate::apps::launch(id);
             }
@@ -4734,6 +4739,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_WINX => {
             menus::winx(hwnd);
+            0
+        }
+        WM_BAR_NOTIFICATIONS => {
+            let ok = shell_exec("open", "ms-actioncenter:", "");
+            crate::util::log(&format!("Shell-Test: Benachrichtigungscenter geöffnet: {ok}"));
             0
         }
         WM_BAR_QUICK => {
