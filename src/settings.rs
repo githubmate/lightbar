@@ -1,6 +1,6 @@
 //! Nutzer-Einstellungen in `%APPDATA%\Lightbar\settings.txt` (key=value).
-//! Ersetzt die früheren Marker-Dateien `mono-tray` und `no-glow`, die beim
-//! ersten Laden übernommen und entfernt werden.
+//! Ersetzt die frühere Marker-Datei `mono-tray`, die beim ersten Laden
+//! übernommen und entfernt wird.
 //!
 //! Geschrieben wird atomar (`util::write_atomic`). Unbekannte Zeilen (von
 //! einer neueren oder älteren Version) bleiben beim Speichern erhalten, damit
@@ -9,28 +9,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum GlowStyle {
-    Off,
-    Aurora,
-    Accent,
-    Neon,
-}
-
-impl GlowStyle {
-    fn key(self) -> &'static str {
-        match self {
-            GlowStyle::Off => "off",
-            GlowStyle::Aurora => "aurora",
-            GlowStyle::Accent => "accent",
-            GlowStyle::Neon => "neon",
-        }
-    }
-    fn parse(s: &str) -> Option<Self> {
-        [GlowStyle::Off, GlowStyle::Aurora, GlowStyle::Accent, GlowStyle::Neon].into_iter().find(|g| g.key() == s)
-    }
-}
 
 /// Startsymbol. Standard ist der eigene Orb: Das Windows-Logo ist eine Marke
 /// von Microsoft und soll nicht ungefragt erscheinen.
@@ -117,7 +95,7 @@ impl ClockDisplay {
     }
 }
 
-/// Schrift für die Texte der Leiste (Uhr, Eingabesprache, Usage, Suche).
+/// Schrift für die Texte der Leiste (Uhr, Eingabesprache, Suche).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BarFont {
     SegoeVariable,
@@ -164,16 +142,11 @@ impl BarFont {
 
 #[derive(Clone)]
 pub struct Settings {
-    pub glow: GlowStyle,
     pub mono_tray: bool,
     pub clock_seconds: bool,
-    pub show_usage: bool,
-    /// Je Dienst abschaltbar (z. B. Claude dauerhaft gedrosselt, Codex weiter zeigen).
-    pub usage_claude: bool,
-    pub usage_codex: bool,
     pub start_logo: StartLogo,
     /// Präsentationsmodus (Streamen, Bildschirm teilen): keine persönlichen
-    /// Daten – Name, zuletzt verwendete Dateien, Dateitreffer, Usage.
+    /// Daten – Name, zuletzt verwendete Dateien, Dateitreffer.
     pub presentation: bool,
     /// Kontobild statt Anfangsbuchstabe im Startmenü.
     pub start_avatar: bool,
@@ -200,9 +173,7 @@ pub struct Settings {
     pub clock_bold: bool,
 }
 
-// Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
-// offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { glow: GlowStyle::Aurora, mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -212,7 +183,9 @@ static EXTRA: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// überschreiben, sonst wären die gespeicherten Einstellungen still weg.
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// Schlüssel, die diese Version kennt (auch frühere, die beim Speichern entfallen).
+/// Schlüssel, die diese Version kennt (auch frühere, die beim Speichern entfallen:
+/// `windows_logo` bis 0.2.2; `glow` und die Usage-Schalter der entfernten
+/// Funktionen Leuchtrand und Claude/Codex-Usage).
 const KNOWN: &[&str] = &[
     "glow",
     "mono_tray",
@@ -249,12 +222,8 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
         let (k, v) = (k.trim(), v.trim());
         let on = v == "1" || v == "true";
         match k {
-            "glow" => s.glow = GlowStyle::parse(v).unwrap_or(s.glow),
             "mono_tray" => s.mono_tray = on,
             "clock_seconds" => s.clock_seconds = on,
-            "show_usage" => s.show_usage = on,
-            "usage_claude" => s.usage_claude = on,
-            "usage_codex" => s.usage_codex = on,
             "start_logo" => s.start_logo = StartLogo::parse(v).unwrap_or(s.start_logo),
             // Frühere Ja/Nein-Einstellung (bis 0.2.2).
             "windows_logo" if on => s.start_logo = StartLogo::Windows,
@@ -284,13 +253,9 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "glow={}\nmono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\n",
-        s.glow.key(),
+        "mono_tray={}\nclock_seconds={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
-        b(s.show_usage),
-        b(s.usage_claude),
-        b(s.usage_codex),
         s.start_logo.key(),
         b(s.presentation),
         b(s.start_avatar),
@@ -346,16 +311,12 @@ fn load() -> Settings {
         }
         Err(_) => {
             LOAD_FAILED.store(false, Ordering::Relaxed);
-            // Erster Start: Übernahme der alten Marker-Dateien.
+            // Erster Start: Übernahme der alten Marker-Datei.
             let mut s = DEFAULTS;
-            let (mono, noglow) = (dir.join("mono-tray"), dir.join("no-glow"));
+            let mono = dir.join("mono-tray");
             s.mono_tray = mono.exists();
-            if noglow.exists() {
-                s.glow = GlowStyle::Off;
-            }
             save(&s);
             let _ = std::fs::remove_file(mono);
-            let _ = std::fs::remove_file(noglow);
             s
         }
     }
@@ -445,12 +406,13 @@ mod tests {
     fn round_trip_keeps_unknown_keys() {
         let text = "glow=neon\nmono_tray=1\nfuture_option=42\n# Kommentar\nclock_seconds=0\nanother = a=b\npresentation=1\n";
         let (s, extra) = parse(text);
-        assert!(s.glow == GlowStyle::Neon);
         assert!(s.mono_tray && s.presentation && !s.clock_seconds);
         assert_eq!(extra, vec!["future_option=42".to_string(), "another = a=b".to_string()]);
         let out = serialize(&s, &extra);
         assert!(out.contains("future_option=42\n"));
         assert!(out.contains("another = a=b\n"));
+        // Schlüssel entfernter Funktionen (Leuchtrand) entfallen beim Speichern.
+        assert!(!out.contains("glow="));
         let (s2, extra2) = parse(&out);
         assert_eq!(extra2, extra);
         assert_eq!(serialize(&s2, &extra2), out);

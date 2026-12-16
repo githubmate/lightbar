@@ -165,7 +165,6 @@ mod tests {
         ("status.rs", include_str!("status.rs")),
         ("tray.rs", include_str!("tray.rs")),
         ("uia.rs", include_str!("uia.rs")),
-        ("usage.rs", include_str!("usage.rs")),
         ("watchdog.rs", include_str!("watchdog.rs")),
     ];
 

@@ -58,7 +58,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_TICK: usize = 1;
 const TIMER_TIP: usize = 2;
 const TIMER_ANIM: usize = 3;
-const TIMER_CPU: usize = 5;
+const TIMER_MEM: usize = 5;
+/// Takt der Speicheranzeige: Die Auslastung ändert sich langsam.
+const MEM_POLL_MS: u32 = 5000;
 const TIMER_SLOW: usize = 6;
 const TIMER_REFRESH: usize = 7;
 /// Solange eine Leiste wegen Vollbild ausgeblendet ist: prüfen, ob es noch eins ist
@@ -88,14 +90,6 @@ const NET_DEBOUNCE_MS: u32 = 400;
 const TIMER_AUDIO: usize = 15;
 const AUDIO_DEBOUNCE_MS: u32 = 300;
 
-/// Energieeinstellung "Bildschirm an/aus" (GUID_CONSOLE_DISPLAY_STATE).
-const GUID_CONSOLE_DISPLAY_STATE: windows_sys::core::GUID = windows_sys::core::GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
-/// Anmeldung für die Meldung oben (zum Abmelden beim Beenden).
-static DISPLAY_NOTIFY: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-
-fn guid_eq(a: &windows_sys::core::GUID, b: &windows_sys::core::GUID) -> bool {
-    a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
-}
 
 /// Explorers Leiste kurz nach der Übernahme noch einmal ausblenden.
 pub unsafe fn schedule_rehide() {
@@ -104,7 +98,6 @@ pub unsafe fn schedule_rehide() {
 pub const WM_BAR_WINX: u32 = WM_APP + 30;
 pub const WM_BAR_NUM: u32 = WM_APP + 31;
 pub const WM_BAR_QUICK: u32 = WM_APP + 32;
-const WM_BAR_USAGE: u32 = WM_APP + 33;
 const WM_BAR_INVOKE: u32 = WM_APP + 34;
 pub const WM_BAR_FOCUS: u32 = WM_APP + 35;
 /// Lautstärke/Netz/Akku geändert (gepostet aus status).
@@ -126,7 +119,6 @@ pub const WM_BAR_KBD: u32 = WM_APP + 56;
 const WM_BAR_AUTOHIDE: u32 = WM_APP + 55;
 /// Hervorhebung der Tray-Icons in der Registry geändert (`tray::watch_promoted`).
 const WM_BAR_TRAYPREFS: u32 = WM_APP + 54;
-const USAGE_W: i32 = 236;
 const TASKMGR_W: i32 = 40;
 const VK_KEY_D: VIRTUAL_KEY = 0x44;
 
@@ -147,7 +139,6 @@ enum Hit {
     Status,
     Clock,
     Desktop,
-    Usage,
     TaskMgr,
 }
 
@@ -293,10 +284,8 @@ struct State {
     /// Eine Vollbild-App ist vorne: Leiste ausgeblendet.
     fullscreen: bool,
     anim: Anim,
-    /// Systemlast fürs Task-Manager-Symbol (0..100) und letzte Messwerte.
-    cpu: f32,
+    /// Speicherauslastung fürs Task-Manager-Symbol (0..100).
     ram: f32,
-    cpu_times: (u64, u64),
     taskmgr_icon: HICON,
     /// Fenster, die blinken (Aufmerksamkeit wollen), mit Beginn des Blinkens –
     /// bis sie aktiviert werden oder das Blinken beenden.
@@ -308,11 +297,6 @@ impl State {
     /// Sekunden, seit eines der Fenster blinkt (das am längsten blinkende).
     fn attention_of(&self, windows: &[HWND]) -> Option<f32> {
         self.attention.iter().filter(|(w, _)| windows.contains(w)).map(|(_, t)| t.elapsed().as_secs_f32()).reduce(f32::max)
-    }
-
-    /// Beginn des Blinkens (das am längsten blinkende Fenster).
-    fn attention_since(&self, windows: &[HWND]) -> Option<Instant> {
-        self.attention.iter().filter(|(w, _)| windows.contains(w)).map(|&(_, t)| t).min()
     }
 }
 
@@ -584,8 +568,6 @@ unsafe fn migrate_pins_on_start() {
 
 /// Nicht vorhandene Elemente haben ein leeres Rechteck (trifft nie, zeichnet nichts).
 struct Layout {
-    usage: RECT,
-    show_usage: bool,
     taskmgr: RECT,
     start: RECT,
     /// Suche (leer, wenn in Windows ausgeschaltet) und wie: 1 Symbol, 2 Suchfeld,
@@ -618,7 +600,7 @@ struct Metrics {
     btn_w: i32,
     btn_h: i32,
     icon: i32,
-    /// Textschrift (Uhr, Eingabesprache, Usage) und Symbolschrift.
+    /// Textschrift (Uhr, Eingabesprache) und Symbolschrift.
     font: i32,
     icon_font: i32,
     tray_w: i32,
@@ -661,11 +643,6 @@ fn bar_size() -> BarSize {
     crate::settings::get().bar_size.resolve(crate::display::small_buttons())
 }
 
-/// Breite der Usage-Anzeige: wächst mit der Schrift.
-const fn usage_w(m: &Metrics) -> i32 {
-    USAGE_W * m.font / 12
-}
-
 /// Breite der Uhr, wenn es eng wird: das frühere feste Maß, mit der Schrift skaliert.
 const fn clock_fallback_w(m: &Metrics) -> i32 {
     CLOCK_W * m.font / 12
@@ -686,10 +663,9 @@ struct LayoutInput {
     battery: bool,
     /// Eingabesprache anzeigen (mehrere Layouts, nur Hauptleiste).
     kbd: bool,
-    /// Hauptleiste: mit Infobereich, Status, Usage und Task-Manager. Zweitleisten
+    /// Hauptleiste: mit Infobereich, Status und Task-Manager. Zweitleisten
     /// zeigen wie bei Windows nur Start, Apps und Uhr.
     primary: bool,
-    usage: bool,
     align_left: bool,
     /// Größe der Leiste (nie `Auto`, siehe `bar_size`).
     size: BarSize,
@@ -708,7 +684,7 @@ const BTN_MIN_W: i32 = 32;
 
 /// Aufteilung der Leiste. Wird es eng (Hochkant-Bildschirm, viele Apps),
 /// weicht die Leiste stufenweise aus: Tray-Icons wandern in den Überlauf,
-/// dann verschwindet die Usage-Anzeige, dann werden die Buttons schmaler und
+/// dann werden die Buttons schmaler und
 /// zuletzt fallen Buttons am Ende weg, statt sich mit dem Rest zu überlappen.
 fn layout(i: &LayoutInput) -> Layout {
     // Große Leiste auf kleinem Bildschirm: Passt nicht einmal der "…"-Knopf,
@@ -743,7 +719,7 @@ fn layout(i: &LayoutInput) -> Layout {
         r.top += dy;
         r.bottom += dy;
     };
-    for r in [&mut l.usage, &mut l.taskmgr, &mut l.start, &mut l.search, &mut l.taskview, &mut l.kbd, &mut l.status, &mut l.clock] {
+    for r in [&mut l.taskmgr, &mut l.start, &mut l.search, &mut l.taskview, &mut l.kbd, &mut l.status, &mut l.clock] {
         down(r);
     }
     for r in l.tasks.iter_mut().chain(l.tray.iter_mut()).chain(l.chevron.iter_mut()).chain(l.more.iter_mut()) {
@@ -799,13 +775,9 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     let chevron_needed = |shown: usize| i.primary && (i.hidden_tray || shown < n_tray);
     let right_start = |kbd: bool, shown: usize| tray_r(kbd) - (shown as i32 + chevron_needed(shown) as i32) * tw;
 
-    // Linke Seite: Usage, dann Task-Manager.
+    // Linke Seite: Task-Manager.
     let margin = px(dpi, 8);
-    let left_end = |usage: bool| match (i.primary, usage) {
-        (false, _) => 0,
-        (true, true) => margin + px(dpi, usage_w(&m)) + px(dpi, 4) + px(dpi, TASKMGR_W),
-        (true, false) => margin + px(dpi, TASKMGR_W),
-    };
+    let left_end = if i.primary { margin + px(dpi, TASKMGR_W) } else { 0 };
 
     let count = i.n_tasks as i32 + 1;
     // Suche und Aufgabenansicht hinter Start, wie in Windows eingeschaltet
@@ -821,22 +793,20 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
         (if s > 0 { s + gap } else { 0 }) + if tv { bw + gap } else { 0 }
     };
     let need = |mode: u32, tv: bool, bw: i32| count * bw + (count - 1) * gap + extra(mode, tv, bw);
-    let room = |usage: bool, kbd: bool, shown: usize| right_start(kbd, shown) - left_end(usage) - 2 * gap;
-    let (mut usage, mut shown, mut bw, mut search, mut task_view) = (i.primary && i.usage, n_tray, px(dpi, m.btn_w), i.search, i.task_view);
+    let room = |kbd: bool, shown: usize| right_start(kbd, shown) - left_end - 2 * gap;
+    let (mut shown, mut bw, mut search, mut task_view) = (n_tray, px(dpi, m.btn_w), i.search, i.task_view);
     let mut kbd = i.primary && i.kbd;
     let min_bw = px(dpi, BTN_MIN_W);
     // Ausweichen in dieser Reihenfolge; Suche, Aufgabenansicht und zuletzt die
     // Eingabesprache fallen erst weg, wenn selbst die schmalsten Buttons nicht
     // passen (Apps gehen vor).
-    while need(search, task_view, bw) > room(usage, kbd, shown) {
+    while need(search, task_view, bw) > room(kbd, shown) {
         if shown > 0 {
             shown -= 1;
-        } else if usage {
-            usage = false;
         } else if search >= 2 {
             search = 1; // Suchfeld wird zum Symbol.
         } else if bw > min_bw {
-            bw = ((room(usage, kbd, shown) - extra(search, task_view, bw) + gap) / count - gap).clamp(min_bw, bw - 1);
+            bw = ((room(kbd, shown) - extra(search, task_view, bw) + gap) / count - gap).clamp(min_bw, bw - 1);
         } else if task_view {
             task_view = false;
         } else if search > 0 {
@@ -852,7 +822,7 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
 
     // Apps: mittig (über die ganze Breite) oder links, wie in Windows eingestellt;
     // nie über die Elemente links und rechts hinaus.
-    let lo = left_end(usage) + gap;
+    let lo = left_end + gap;
     let hi = right_start(kbd, shown) - gap;
     let fixed = extra(search, task_view, bw);
     let fit = (((hi - lo - fixed + gap) / (bw + gap)).max(1) as usize).min(count as usize);
@@ -875,23 +845,15 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     let tray_l = tray_r - shown as i32 * tw;
     let tray = (0..shown as i32).map(|n| RECT { left: tray_l + n * tw, top, right: tray_l + (n + 1) * tw, bottom }).collect();
     let chevron = chevron_needed(shown).then(|| RECT { left: tray_l - tw, top, right: tray_l, bottom });
-    let usage_r = if usage { RECT { left: margin, top, right: margin + px(dpi, usage_w(&m)), bottom } } else { empty };
-    let taskmgr = if i.primary {
-        // Direkt rechts neben der Usage-Anzeige (oder ganz links, wenn die aus ist).
-        let tm_left = if usage { usage_r.right + px(dpi, 4) } else { margin };
-        RECT { left: tm_left, top, right: tm_left + px(dpi, TASKMGR_W), bottom }
-    } else {
-        empty
-    };
-    Layout { usage: usage_r, show_usage: usage, taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop }
+    let taskmgr = if i.primary { RECT { left: margin, top, right: margin + px(dpi, TASKMGR_W), bottom } } else { empty };
+    Layout { taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop }
 }
 
 /// Aufteilung einer senkrechten Leiste (links oder rechts): oben der
 /// Task-Manager, dann Start und Apps (oben oder mittig, wie in Windows
 /// eingestellt), unten Infobereich als Raster, Status, Uhr und die Ecke
 /// "Desktop anzeigen". Bei Platzmangel wie waagerecht: Tray-Icons in den
-/// Überlauf, flachere Buttons, "…"-Knopf. Die Usage-Anzeige passt nicht in
-/// eine Spalte und entfällt.
+/// Überlauf, flachere Buttons, "…"-Knopf.
 fn layout_vertical(i: &LayoutInput) -> Layout {
     let (w, len, dpi) = (i.width, i.length, i.dpi);
     let gap = px(dpi, BTN_GAP);
@@ -976,7 +938,7 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let first = chevron.is_some() as i32;
     let tray = (0..shown as i32).map(|n| at(first + n)).collect();
     let taskmgr = if i.primary { row(px(dpi, 8), px(dpi, TASKMGR_W)) } else { empty };
-    Layout { usage: empty, show_usage: false, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
+    Layout { taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
 }
 
 /// Schriftfamilie der Leiste: die gewählte, sonst (nicht installiert)
@@ -1018,7 +980,6 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
         battery,
         kbd: kbd && settings.input_lang,
         primary,
-        usage: settings.show_usage && !settings.presentation && (settings.usage_claude || settings.usage_codex),
         align_left: crate::display::align_left(),
         size,
         desktop_corner: crate::display::desktop_corner(),
@@ -1073,9 +1034,6 @@ unsafe fn hit_at(hwnd: HWND, x: i32, y: i32) -> Hit {
     }
     if inside(&l.taskmgr, x, y) {
         return Hit::TaskMgr;
-    }
-    if l.show_usage && inside(&l.usage, x, y) {
-        return Hit::Usage;
     }
     Hit::None
 }
@@ -1770,9 +1728,8 @@ const MONITOR_IDS: usize = 50;
 unsafe fn bar_menu(hwnd: HWND) {
     manual_edits();
     use crate::i18n::LangSetting;
-    use crate::settings::{GlowStyle, StartLogo};
+    use crate::settings::StartLogo;
     let s = crate::settings::get();
-    let glow = |id, label, style| Item::Check(id, label, s.glow == style);
     // Bildschirme: Hauptbildschirm hat immer eine Leiste; die übrigen einzeln
     // wählbar, dazu die Regel für weitere (anfangs wie in Windows eingestellt).
     let monitors = crate::display::list();
@@ -1792,16 +1749,6 @@ unsafe fn bar_menu(hwnd: HWND) {
             Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
             Item::Sep,
             Item::Sub(
-                t!("Leuchtrand", "Glow edge"),
-                vec![
-                    glow(10, "Aurora", GlowStyle::Aurora),
-                    glow(11, t!("Akzentfarbe", "Accent color"), GlowStyle::Accent),
-                    glow(12, "Neon", GlowStyle::Neon),
-                    Item::Sep,
-                    glow(13, t!("Aus", "Off"), GlowStyle::Off),
-                ],
-            ),
-            Item::Sub(
                 t!("Startsymbol", "Start button"),
                 vec![
                     Item::Check(16, "Orb", s.start_logo == StartLogo::Orb),
@@ -1816,7 +1763,6 @@ unsafe fn bar_menu(hwnd: HWND) {
             Item::Check(24, t!("Aufgabenansicht anzeigen", "Show Task view"), crate::display::task_view_button()),
             Item::Check(29, t!("Automatisch ausblenden", "Auto-hide"), autohide_on()),
             Item::Check(28, t!("Eingabesprache anzeigen", "Show input language"), s.input_lang),
-            Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
             Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
             Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
             Item::Sub(t!("Bildschirme", "Displays"), screens),
@@ -1836,10 +1782,6 @@ unsafe fn bar_menu(hwnd: HWND) {
         1 => shell_open("taskmgr.exe", "", SW_SHOWNORMAL),
         // Auch die Auswahl der sichtbaren Tray-Icons: wir lesen dieselbe Einstellung.
         2 => shell_open("ms-settings:taskbar", "", SW_SHOWNORMAL),
-        10 => crate::glow::set_style(GlowStyle::Aurora),
-        11 => crate::glow::set_style(GlowStyle::Accent),
-        12 => crate::glow::set_style(GlowStyle::Neon),
-        13 => crate::glow::set_style(GlowStyle::Off),
         n if style_item(n) => {}
         16 => crate::settings::update(|s| s.start_logo = StartLogo::Orb),
         17 => crate::settings::update(|s| s.start_logo = StartLogo::Windows),
@@ -1862,14 +1804,6 @@ unsafe fn bar_menu(hwnd: HWND) {
             crate::shell::choose_autohide(!autohide_on());
             sync_autohide();
         }
-        15 => crate::settings::update(|s| {
-            s.show_usage = !s.show_usage;
-            // Beide Dienste abgewählt hieße: Anzeige bleibt trotzdem unsichtbar.
-            if s.show_usage && !s.usage_claude && !s.usage_codex {
-                s.usage_claude = true;
-                s.usage_codex = true;
-            }
-        }),
         28 => {
             crate::settings::update(|s| s.input_lang = !s.input_lang);
             // Die Anzeige sitzt nur auf der Hauptleiste, das Menü kann von einer Zweitleiste kommen.
@@ -1947,23 +1881,8 @@ unsafe fn tip_text(hit: Hit) -> String {
         }
         Hit::Desktop => t!("Desktop anzeigen", "Show desktop").into(),
         Hit::TaskMgr => {
-            let (cpu, ram) = with(|s| (s.cpu, s.ram)).unwrap_or((0.0, 0.0));
-            tf!("Task-Manager\nCPU {:.0} %  ·  Arbeitsspeicher {:.0} %", "Task Manager\nCPU {:.0}%  ·  Memory {:.0}%", cpu, ram)
-        }
-        Hit::Usage => {
-            let u = crate::usage::current().unwrap_or_default();
-            let s = crate::settings::get();
-            let mut parts = Vec::new();
-            if s.usage_claude {
-                parts.push(crate::usage::describe("Claude", &u.claude, u.claude_at, u.claude_local, u.claude_note.as_deref()));
-            }
-            if s.usage_codex {
-                parts.push(crate::usage::describe("Codex", &u.codex, u.codex_at, u.codex_local, u.codex_note.as_deref()));
-            }
-            parts.push(t!("Klicken zum Aktualisieren, Rechtsklick für Anmelden und Auswahl", "Click to refresh, right-click to sign in or choose services").into());
-            parts.join("
-
-")
+            let ram = with(|s| s.ram).unwrap_or(0.0);
+            tf!("Task-Manager\nArbeitsspeicher {:.0} % belegt", "Task Manager\nMemory {:.0}% in use", ram)
         }
         Hit::None => String::new(),
     }
@@ -1983,7 +1902,6 @@ unsafe fn rect_of(hwnd: HWND, hit: Hit) -> Option<RECT> {
         Hit::Status => Some(l.status),
         Hit::Clock => Some(l.clock),
         Hit::Desktop => Some(l.desktop),
-        Hit::Usage => Some(l.usage),
         Hit::TaskMgr => Some(l.taskmgr),
         Hit::None => None,
     }
@@ -2235,57 +2153,6 @@ unsafe fn install_win_events() {
 unsafe fn activate_nth(n: usize) {
     if let Some(g) = with(|s| s.groups.get(n).cloned()).flatten() {
         click_group(&g);
-    }
-}
-
-/// Usage neu abfragen und die Leiste danach neu zeichnen.
-unsafe fn refresh_usage(hwnd: HWND) {
-    let h = hwnd as isize;
-    crate::usage::refresh_now(move || {
-        PostMessageW(h as HWND, WM_BAR_USAGE, 0, 0);
-    });
-}
-
-/// Befehl in einem sichtbaren Terminal ausführen (Windows Terminal, sonst
-/// Eingabeaufforderung); das Fenster bleibt danach offen.
-unsafe fn run_in_terminal(cmd: &str) {
-    if !shell_exec("open", "wt.exe", &format!("cmd /k {cmd}")) {
-        shell_exec("open", "cmd.exe", &format!("/k {cmd}"));
-    }
-}
-
-/// Rechtsklick auf die Usage-Anzeige: neu anmelden, wenn ein Login
-/// abgelaufen ist ("nicht verfügbar"), oder sofort aktualisieren.
-unsafe fn usage_menu(hwnd: HWND) {
-    let s = crate::settings::get();
-    let id = menus::popup(
-        hwnd,
-        &[
-            Item::Cmd(1, t!("Jetzt aktualisieren", "Refresh now")),
-            Item::Sep,
-            Item::Cmd(2, t!("Bei Claude anmelden …", "Sign in to Claude …")),
-            Item::Cmd(3, t!("Bei Codex anmelden …", "Sign in to Codex …")),
-            Item::Sep,
-            Item::Check(5, t!("Claude anzeigen", "Show Claude"), s.usage_claude),
-            Item::Check(6, t!("Codex anzeigen", "Show Codex"), s.usage_codex),
-            Item::Sep,
-            Item::Cmd(4, t!("Usage-Anzeige ausblenden", "Hide usage display")),
-        ],
-    );
-    match id {
-        1 => refresh_usage(hwnd),
-        2 => run_in_terminal("claude auth login"),
-        3 => run_in_terminal("codex login"),
-        4 => {
-            crate::settings::update(|s| s.show_usage = false);
-            InvalidateRect(hwnd, null(), 0);
-        }
-        5 | 6 => {
-            crate::settings::update(|s| if id == 5 { s.usage_claude = !s.usage_claude } else { s.usage_codex = !s.usage_codex });
-            // Frisch eingeschaltet: gleich abfragen.
-            refresh_usage(hwnd);
-        }
-        _ => {}
     }
 }
 
@@ -2583,7 +2450,6 @@ unsafe fn set_pos(hwnd: HWND) {
         }
         s.taskmgr_icon = icon;
     });
-    crate::glow::sync();
 }
 
 // ---------------------------------------------------------------- Zeichnen
@@ -2614,9 +2480,6 @@ pub fn ui_elements() -> Vec<UiElement> {
         let mut push = |hit: Hit, id: String, name: String, help: &str, rect: RECT| {
             out.push(UiElement { id, name, help: help.to_string(), rect: screen(rect), hit });
         };
-        if l.show_usage {
-            push(Hit::Usage, "usage".into(), tip_text(Hit::Usage).replace('\n', ", "), t!("Claude- und Codex-Nutzung, klicken zum Aktualisieren", "Claude and Codex usage, click to refresh"), l.usage);
-        }
         push(Hit::TaskMgr, "taskmgr".into(), tip_text(Hit::TaskMgr).replace('\n', ", "), t!("Task-Manager öffnen", "Open Task Manager"), l.taskmgr);
         push(Hit::Start, "start".into(), "Start".into(), t!("Startmenü öffnen", "Open Start menu"), l.start);
         if l.search.right > l.search.left {
@@ -2797,7 +2660,6 @@ fn hit_id(hit: Hit, groups: &[Group]) -> Option<String> {
         Hit::Kbd => "kbd".into(),
         Hit::Status => "status".into(),
         Hit::Clock => "clock".into(),
-        Hit::Usage => "usage".into(),
         Hit::Desktop => "desktop".into(),
         Hit::TaskMgr => "taskmgr".into(),
         Hit::None => return None,
@@ -2920,7 +2782,7 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
     let vertical = crate::display::edge().vertical();
     let mut bar_origin = POINT { x: 0, y: 0 };
     ClientToScreen(hwnd, &mut bar_origin);
-    let (moving, new_buttons, pulsing) = with(|s| {
+    let (moving, pulsing) = with(|s| {
         let d = dpi;
         let mut moving = false;
         let hover_id = hit_id(s.hover, &s.groups);
@@ -2933,8 +2795,6 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
         }
         s.anim.hover.retain(|id, v| *v > 0.0 || Some(id) == hover_id.as_ref());
 
-        let had_buttons = !s.anim.x.is_empty();
-        let mut new_buttons = Vec::new();
         let mut live = Vec::with_capacity(s.groups.len());
         for (i, g) in s.groups.iter().enumerate() {
             let Some(r) = l.tasks.get(i) else { continue };
@@ -2948,9 +2808,6 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
             };
             approach(s.anim.ind.entry(id.clone()).or_insert(0.0), ind, 0.22, 0.3, &mut moving);
             approach(s.anim.appear.entry(id.clone()).or_insert(0.0), 1.0, 0.16, 0.01, &mut moving);
-            if !s.anim.x.contains_key(&id) && had_buttons {
-                new_buttons.push(along(vertical, bar_origin.x, bar_origin.y) + mid(vertical, r));
-            }
             // Relativ zum Startknopf: Haupt- und Zweitleiste haben verschiedene
             // Breiten. Gleiten entlang der Leiste (senkrecht nach y).
             let rel = (lead(vertical, r) - lead(vertical, &l.start)) as f32;
@@ -2971,44 +2828,10 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
         // nur für Fenster mit Button (z. B. nicht auf einem anderen Desktop).
         s.attention.retain(|&(w, _)| IsWindow(w) != 0);
         let pulsing: Vec<usize> = s.groups.iter().enumerate().filter(|(_, g)| s.attention_of(&g.windows).is_some_and(attention_pulsing)).map(|(i, _)| i).collect();
-        (moving, new_buttons, pulsing)
+        (moving, pulsing)
     })
-    .unwrap_or((false, Vec::new(), Vec::new()));
-    // Neu geöffnete App: Lichtimpuls im Leuchtrand.
-    for at in new_buttons {
-        crate::glow::flash(at);
-    }
+    .unwrap_or((false, Vec::new()));
     (moving, pulsing)
-}
-
-/// Leuchtrand mit Hover-Position und Aufmerksamkeits-Buttons versorgen.
-unsafe fn sync_glow(hwnd: HWND) {
-    if hwnd != self::hwnd() {
-        crate::glow::set_hover(None);
-        return;
-    }
-    let Some((l, _)) = current_layout(hwnd) else { return };
-    // Positionen entlang der Leiste (Bildschirm-x, senkrecht Bildschirm-y).
-    let vertical = crate::display::edge().vertical();
-    let mut origin = POINT { x: 0, y: 0 };
-    ClientToScreen(hwnd, &mut origin);
-    let origin = along(vertical, origin.x, origin.y);
-    let hover_hit = with(|s| if s.hover_hwnd == hwnd { s.hover } else { Hit::None }).unwrap_or(Hit::None);
-    let hover = rect_of(hwnd, hover_hit).map(|r| origin + mid(vertical, &r));
-    let Some(attention) = with(|s| {
-        s.attention.retain(|&(w, _)| IsWindow(w) != 0);
-        let attention = s
-            .groups
-            .iter()
-            .enumerate()
-            .filter_map(|(i, g)| Some((origin + mid(vertical, l.tasks.get(i)?), s.attention_since(&g.windows)?)))
-            .collect::<Vec<(i32, Instant)>>();
-        attention
-    }) else {
-        return;
-    };
-    crate::glow::set_hover(hover);
-    crate::glow::set_attention(attention);
 }
 
 // ----------------------------------------------- Vollbild & maximierte Fenster
@@ -3148,24 +2971,9 @@ unsafe fn update_fullscreen(hwnd: HWND) {
     } else {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    crate::glow::sync();
 }
 
-// ---------------------------------------------------------- Usage-Anzeige
-
-/// Unix-Sekunden → lokale Uhrzeit "HH:MM".
-fn clock_of(unix: i64) -> String {
-    unsafe {
-        use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-        let ticks = (unix as u64 + 11_644_473_600) * 10_000_000;
-        let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
-        let (mut utc, mut local): (SYSTEMTIME, SYSTEMTIME) = (zeroed(), zeroed());
-        if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 {
-            return String::new();
-        }
-        format!("{:02}:{:02}", local.wHour, local.wMinute)
-    }
-}
+// ------------------------------------------------------- Task-Manager-Knopf
 
 fn level_color(used: f32) -> COLORREF {
     if used >= 90.0 {
@@ -3177,34 +2985,17 @@ fn level_color(used: f32) -> COLORREF {
     }
 }
 
-/// CPU-Last aus der Differenz der Systemzeiten seit dem letzten Tick,
-/// RAM-Auslastung direkt.
-unsafe fn measure_load() {
+/// Speicherauslastung (0..100) wie im Task-Manager; `None`, wenn Windows sie
+/// nicht liefert.
+unsafe fn memory_load() -> Option<f32> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    use windows_sys::Win32::System::Threading::GetSystemTimes;
-    let (mut idle, mut kernel, mut user): (FILETIME, FILETIME, FILETIME) = (zeroed(), zeroed(), zeroed());
-    if GetSystemTimes(&mut idle, &mut kernel, &mut user) == 0 {
-        return;
-    }
-    let ft = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
-    // Kernel-Zeit enthält die Leerlaufzeit bereits.
-    let (idle, total) = (ft(idle), ft(kernel) + ft(user));
     let mut mem: MEMORYSTATUSEX = zeroed();
     mem.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-    let ram = if GlobalMemoryStatusEx(&mut mem) != 0 { mem.dwMemoryLoad as f32 } else { 0.0 };
-    with(|s| {
-        let (pi, pt) = s.cpu_times;
-        if pt != 0 && total > pt {
-            let busy = 1.0 - (idle - pi) as f32 / (total - pt) as f32;
-            s.cpu = (busy * 100.0).clamp(0.0, 100.0);
-        }
-        s.cpu_times = (idle, total);
-        s.ram = ram;
-    });
+    (GlobalMemoryStatusEx(&mut mem) != 0).then_some(mem.dwMemoryLoad.min(100) as f32)
 }
 
-/// Task-Manager-Knopf: echtes Icon, darunter ein Mini-Balken mit der CPU-Last.
-unsafe fn draw_taskmgr(dc: HDC, r: &RECT, dpi: u32, hover: f32, icon: HICON, cpu: f32) {
+/// Task-Manager-Knopf: echtes Icon, darunter ein Mini-Balken mit der Speicherauslastung.
+unsafe fn draw_taskmgr(dc: HDC, r: &RECT, dpi: u32, hover: f32, icon: HICON, load: f32) {
     if hover > 0.01 {
         round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
     }
@@ -3216,67 +3007,9 @@ unsafe fn draw_taskmgr(dc: HDC, r: &RECT, dpi: u32, hover: f32, icon: HICON, cpu
     }
     let track = RECT { left: cx - px(dpi, 10), top: r.bottom - px(dpi, 8), right: cx + px(dpi, 10), bottom: r.bottom - px(dpi, 5) };
     round(dc, &track, rgb(64, 64, 64), px(dpi, 3));
-    let w = ((track.right - track.left) as f32 * cpu / 100.0).round() as i32;
+    let w = ((track.right - track.left) as f32 * load / 100.0).round() as i32;
     if w > 0 {
-        round(dc, &RECT { right: track.left + w.max(px(dpi, 3)), ..track }, level_color(cpu), px(dpi, 3));
-    }
-}
-
-/// Unten links: je Zeile Claude/Codex mit Balken fürs 5-Stunden-Fenster,
-/// daneben 5h- und Wochen-Prozent.
-unsafe fn draw_usage(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
-    if hover > 0.01 {
-        round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
-    }
-    let u = crate::usage::current().unwrap_or_default();
-    let line = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
-    // Nur eingeschaltete Dienste; zeilenweise auf die Höhe verteilt.
-    let s = crate::settings::get();
-    // Spalten wachsen mit der Schrift (Größe der Leiste).
-    let f = metrics(s.bar_size.resolve(crate::display::small_buttons())).font;
-    let col = |v: i32| px(dpi, v * f / 12);
-    let rows: Vec<_> = [
-        ("Claude", &u.claude, u.claude_paused_until, s.usage_claude, u.claude_label),
-        ("Codex", &u.codex, u.codex_paused_until, s.usage_codex, u.codex_label),
-    ]
-    .into_iter()
-    .filter(|r| r.3)
-    .collect();
-    let n = rows.len().max(1) as i32;
-    let inner = RECT { top: r.top + px(dpi, 1), bottom: r.bottom - px(dpi, 1), ..*r };
-    for (i, (name, res, paused, _, label)) in rows.into_iter().enumerate() {
-        let i = i as i32;
-        let h = inner.bottom - inner.top;
-        let row = RECT { left: r.left + px(dpi, 8), right: r.right - px(dpi, 8), top: inner.top + h * i / n, bottom: inner.top + h * (i + 1) / n };
-        text(dc, name, &RECT { right: row.left + col(46), ..row }, font, SUBTEXT, line);
-        let rest = RECT { left: row.left + col(48), ..row };
-        match res {
-            Some(Ok(l)) => {
-                let cy = (row.top + row.bottom) / 2;
-                let five = l.five_hour.map(|w| w.used);
-                let track = RECT { left: rest.left, top: cy - px(dpi, 2), right: rest.left + col(56), bottom: cy + px(dpi, 2) };
-                round(dc, &track, rgb(64, 64, 64), px(dpi, 4));
-                if let Some(p) = five {
-                    let w = ((track.right - track.left) as f32 * (p / 100.0).clamp(0.0, 1.0)) as i32;
-                    if w > 0 {
-                        round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, level_color(p), px(dpi, 4));
-                    }
-                }
-                let pct = |w: Option<f32>| w.map(|p| format!("{:.0} %", p)).unwrap_or_else(|| "–".into());
-                let label = match l.week {
-                    Some(w) => tf!("{} · Wo. {:.0} %", "{} · Wk. {:.0}%", pct(five), w.used),
-                    None => pct(five),
-                };
-                text(dc, &label, &RECT { left: track.right + px(dpi, 8), ..rest }, font, TEXT, line);
-            }
-            // Ohne Wert, aber vom Server gedrosselt (429): sagen, bis wann – damit es
-            // nicht wie ein Fehler von Lightbar aussieht. Details im Tooltip.
-            _ if paused > 0 => text(dc, &tf!("gedrosselt bis {}", "throttled until {}", clock_of(paused)), &rest, font, DIM, line),
-            // Abgelaufener Login: kein Fehler, das CLI erneuert ihn beim nächsten Start.
-            Some(Err(_)) if label.is_some() => text(dc, label.unwrap_or_default(), &rest, font, DIM, line),
-            Some(Err(_)) => text(dc, t!("nicht verfügbar", "unavailable"), &rest, font, DIM, line),
-            None => text(dc, t!("wird abgefragt …", "loading …"), &rest, font, DIM, line),
-        }
+        round(dc, &RECT { right: track.left + w.max(px(dpi, 3)), ..track }, level_color(load), px(dpi, 3));
     }
 }
 
@@ -3308,7 +3041,7 @@ unsafe fn bar_dpi(hwnd: HWND) -> u32 {
 /// Schriften einer Leiste in ihrer Skalierung, Größe und Schriftart.
 #[derive(Clone, Copy)]
 struct BarFonts {
-    /// Text (Eingabesprache, Usage, Suche) und Datumszeile der Uhr.
+    /// Text (Eingabesprache, Suche) und Datumszeile der Uhr.
     text: HFONT,
     /// Uhrzeit (ggf. fett).
     time: HFONT,
@@ -3594,7 +3327,6 @@ unsafe fn sync_autohide() {
     }
     // Explorer zeigt seine Leiste beim Umstellen gern wieder an.
     crate::shell::ensure_hidden();
-    crate::glow::sync();
     SetTimer(self::hwnd(), TIMER_REFIT, 500, None);
 }
 
@@ -3674,8 +3406,8 @@ unsafe fn apply_slide(hwnd: HWND) {
     }
 }
 
-/// Ganz eingeblendet (oder gar nicht automatisch ausgeblendet)? Leuchtrand
-/// und Popups gehören nur an eine vollständig sichtbare Leiste.
+/// Ganz eingeblendet (oder gar nicht automatisch ausgeblendet)? Popups
+/// gehören nur an eine vollständig sichtbare Leiste.
 pub fn fully_shown(h: HWND) -> bool {
     SLIDES.with(|s| s.borrow().get(&(h as isize)).map(|sl| sl.shown >= 1.0)).unwrap_or(true)
 }
@@ -3849,8 +3581,7 @@ unsafe fn autohide_tick(hwnd: HWND) {
             set_pos(hwnd);
             refresh(hwnd, None);
         }
-        crate::glow::sync();
-    }
+        }
     // Maus auf der Leiste zählt nur als Wecker, wenn ihr Verlassen gemeldet
     // wird (nicht z. B. beim Ziehen von Dateien – dann weiter nachsehen).
     let tracked = cursor && with(|s| s.tracking == hwnd).unwrap_or(false);
@@ -4068,7 +3799,7 @@ unsafe fn relocate() {
 
 /// Taskleisten-Einstellungen von Windows neu lesen und anwenden: Ausrichtung,
 /// Bildschirme, Position und automatisches Ausblenden. Zieht die Leiste an eine andere Kante, legen sich
-/// alle Leisten neu an (Platz, Arbeitsbereich, maximierte Fenster, Leuchtrand).
+/// alle Leisten neu an (Platz, Arbeitsbereich, maximierte Fenster).
 unsafe fn apply_taskbar_settings() {
     let moved = crate::display::reload();
     sync_autohide();
@@ -4126,7 +3857,6 @@ pub unsafe fn sync_monitors() {
     if let Ok(mut v) = SECONDARY.lock() {
         *v = keep;
     }
-    crate::glow::sync();
 }
 
 unsafe fn create_secondary(inst: HINSTANCE, rect: RECT) -> Option<HWND> {
@@ -4187,8 +3917,7 @@ unsafe fn secondaries_fullscreen() {
         }
     }
     if changed {
-        crate::glow::sync();
-    }
+        }
 }
 
 /// Startsymbol: standardmäßig ein eigener Orb (Akzentfarbe, versetzter dunkler
@@ -4414,7 +4143,7 @@ unsafe fn draw_clock_at(dc: HDC, r: &RECT, dpi: u32, fonts: &BarFonts, hover: f3
 /// Fingerabdruck dessen, was Zweitleisten außer der Uhr zeigen: Buttons
 /// (Apps, Fenster, Icons, aktive App, Aufmerksamkeit ruhig/pulsierend,
 /// Laufend-Strich und Einblenden), Feder, Ziehen, Startsymbol und Akzentfarbe.
-/// Hover der Hauptleiste, Tray, Status, CPU-Balken und Eingabesprache gehören
+/// Hover der Hauptleiste, Tray, Status, Speicherbalken und Eingabesprache gehören
 /// nicht dazu. Fortschritt/Zähler zeichnet `taskband` selbst auf allen Leisten neu.
 fn secondary_signature() -> u64 {
     use std::hash::{Hash, Hasher};
@@ -4574,9 +4303,9 @@ unsafe fn paint(hwnd: HWND) {
         let dragged = s.drag.as_ref().filter(|d| d.active).and_then(|d| s.groups.iter().find(|g| g.slot == d.slot).map(|g| (format!("g:{}", g.key), d.pos)));
         // Hover gilt nur auf der Leiste unter der Maus.
         let hover: Vec<(String, f32)> = if s.hover_hwnd == hwnd { s.anim.hover.iter().map(|(k, v)| (k.clone(), *v)).collect() } else { Vec::new() };
-        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.cpu, dragged)
+        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.ram, dragged)
     });
-    let Some((status, groups, hover, press_anim, t, taskmgr_icon, cpu, dragged)) = snapshot else {
+    let Some((status, groups, hover, press_anim, t, taskmgr_icon, ram, dragged)) = snapshot else {
         let mut ps: PAINTSTRUCT = zeroed();
         BeginPaint(hwnd, &mut ps);
         EndPaint(hwnd, &ps);
@@ -4786,11 +4515,8 @@ unsafe fn paint(hwnd: HWND) {
         let k = if crate::calendar::visible() { 1.0 } else { hv("clock") };
         draw_clock(dc, &l.clock, dpi, &fonts, k);
 
-        if l.show_usage {
-            draw_usage(dc, &l.usage, dpi, font, hv("usage"));
-        }
         if l.taskmgr.right > l.taskmgr.left {
-            draw_taskmgr(dc, &l.taskmgr, dpi, hv("taskmgr"), taskmgr_icon, cpu);
+            draw_taskmgr(dc, &l.taskmgr, dpi, hv("taskmgr"), taskmgr_icon, ram);
         }
 
         // Tastaturfokus (Win+T): deutlich sichtbarer Rahmen.
@@ -4842,8 +4568,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 with(|s| if !s.attention.iter().any(|(w, _)| *w == target) { s.attention.push((target, Instant::now())) });
                 // Ausgeblendete Leiste zeigt sich (wie bei Windows).
                 autohide_wake();
-                // Leuchtrand pulsiert gleich mit (nicht erst beim nächsten Hover).
-                sync_glow(hwnd);
             }
             // 0x8004 = HSHELL_RUDEAPPACTIVATED (fehlt in windows-sys).
             // HSHELL_REDRAW ohne 0x8000: Die App blinkt nicht mehr (FlashWindowEx
@@ -4856,7 +4580,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 })
                 .unwrap_or(false);
                 if had {
-                    sync_glow(hwnd);
                     kick(hwnd);
                 }
             }
@@ -4880,7 +4603,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             HSHELL_WINDOWACTIVATED => {
                 // Aktiv-Strich wandert, Vollbild sofort erkennen.
                 update_fullscreen(hwnd);
-                sync_glow(hwnd);
                 kick(hwnd);
             }
             // Unbekanntes Fenster, das inzwischen auf die Leiste gehört (spät
@@ -4936,7 +4658,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             prof(4);
             paint(hwnd);
             // Zweitleisten zeigen Start, Apps und Uhr: nur mitzeichnen, wenn sich
-            // davon etwas geändert hat – nicht bei Hover, CPU-Balken, Tray,
+            // davon etwas geändert hat – nicht bei Hover, Speicherbalken, Tray,
             // Status oder Eingabesprache der Hauptleiste.
             if hwnd == self::hwnd() {
                 let now = (secondary_signature(), clock_key());
@@ -4996,11 +4718,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_QUICK => {
             crate::quick::toggle();
-            0
-        }
-        WM_BAR_USAGE => {
-            crate::glow::usage_changed();
-            InvalidateRect(hwnd, null(), 0);
             0
         }
         // Screenreader fragen nach unserem UI-Automation-Provider.
@@ -5123,11 +4840,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
-        WM_TIMER if wp == TIMER_CPU => {
-            // CPU-Balken: messen ist billig, neu zeichnen nur bei sichtbarer Änderung.
-            let before = with(|s| s.cpu).unwrap_or(0.0);
-            measure_load();
-            let after = with(|s| s.cpu).unwrap_or(0.0);
+        WM_TIMER if wp == TIMER_MEM => {
+            // Speicherbalken: messen ist billig, neu zeichnen nur bei sichtbarer Änderung.
+            let Some(after) = memory_load() else { return 0 };
+            let before = with(|s| std::mem::replace(&mut s.ram, after)).unwrap_or(after);
             if (before / 5.0).round() != (after / 5.0).round() {
                 if let Some((l, _)) = current_layout(hwnd) {
                     InvalidateRect(hwnd, &l.taskmgr, 0);
@@ -5222,9 +4938,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let fullscreen = with(|s| s.fullscreen).unwrap_or(false);
             if first != hwnd && !menus::menu_open() && !fullscreen {
                 SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                crate::glow::raise();
             }
-            sync_glow(hwnd);
             dump_profile();
             0
         }
@@ -5236,18 +4950,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         crate::watchdog::WM_BAR_PING => {
             crate::watchdog::pong();
             0
-        }
-        // Lautstärke, Netzwerk oder Akku haben sich geändert (Meldung aus `status`).
-        // Bildschirm an/aus (GUID_CONSOLE_DISPLAY_STATE): Leuchtrand anhalten
-        // bzw. fortsetzen – niemand sieht ihn.
-        WM_POWERBROADCAST if wp as u32 == PBT_POWERSETTINGCHANGE => {
-            let ps = lp as *const windows_sys::Win32::System::Power::POWERBROADCAST_SETTING;
-            if hwnd == self::hwnd() && !ps.is_null() && guid_eq(&(*ps).PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) && (*ps).DataLength >= 4 {
-                // 0 = aus, 1 = an, 2 = gedimmt (sichtbar).
-                let state = std::ptr::read_unaligned((*ps).Data.as_ptr() as *const u32);
-                crate::glow::set_paused(crate::glow::PAUSE_DISPLAY_OFF, state == 0);
-            }
-            1
         }
         // Netzwerk: Meldungen kommen in Schüben – einmal danach nachsehen.
         WM_BAR_STATUS if wp == status::NOTIFY_NETWORK => {
@@ -5291,17 +4993,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_WTSSESSION_CHANGE => {
             if hwnd == self::hwnd() && matches!(wp as u32, WTS_SESSION_UNLOCK | WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT) {
                 crate::keyhook::reinstall();
-            }
-            // Gesperrt oder getrennt (RDP zu): Leuchtrand anhalten, danach weiter.
-            if hwnd == self::hwnd() {
-                use crate::glow::{set_paused, PAUSE_DISCONNECTED, PAUSE_LOCKED};
-                match wp as u32 {
-                    WTS_SESSION_LOCK => set_paused(PAUSE_LOCKED, true),
-                    WTS_SESSION_UNLOCK => set_paused(PAUSE_LOCKED, false),
-                    WTS_REMOTE_DISCONNECT | WTS_CONSOLE_DISCONNECT => set_paused(PAUSE_DISCONNECTED, true),
-                    WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT => set_paused(PAUSE_DISCONNECTED, false),
-                    _ => {}
-                }
             }
             0
         }
@@ -5355,7 +5046,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             if changed {
                 kick(hwnd);
-                sync_glow(hwnd);
                 if let (Hit::Tray(i), Some(r)) = (h, rect_of(hwnd, h)) {
                     let mut pt = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
                     ClientToScreen(hwnd, &mut pt);
@@ -5394,7 +5084,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             });
             kick(hwnd);
-            crate::glow::set_hover(None);
             InvalidateRect(hwnd, null(), 0);
             0
         }
@@ -5442,12 +5131,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::Clock => crate::calendar::toggle(),
                 Hit::Status => crate::quick::toggle(),
                 Hit::Kbd => kbd_menu(hwnd),
-                Hit::Usage => {
-                    let h = hwnd as isize;
-                    crate::usage::refresh_now(move || {
-                        PostMessageW(h as HWND, WM_BAR_USAGE, 0, 0);
-                    });
-                }
                 Hit::TaskMgr => shell_open("taskmgr.exe", "", SW_SHOWNORMAL),
                 Hit::Desktop => send_keys(&[(VK_LWIN, false), (VK_KEY_D, false), (VK_KEY_D, true), (VK_LWIN, true)]),
                 Hit::Tray(i) => tray_click(hwnd, i, Click::Left),
@@ -5568,7 +5251,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::Status => status_menu(hwnd),
                 Hit::Kbd => kbd_menu(hwnd),
                 Hit::Clock => clock_menu(hwnd),
-                Hit::Usage => usage_menu(hwnd),
                 Hit::Desktop | Hit::TaskMgr | Hit::Search | Hit::TaskView | Hit::None => bar_menu(hwnd),
             }
             InvalidateRect(hwnd, null(), 0);
@@ -5660,10 +5342,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             KillTimer(hwnd, TIMER_TICK);
             DeregisterShellHookWindow(hwnd);
             windows_sys::Win32::System::RemoteDesktop::WTSUnRegisterSessionNotification(hwnd);
-            let notify = DISPLAY_NOTIFY.swap(null_mut(), Ordering::Relaxed);
-            if !notify.is_null() {
-                windows_sys::Win32::System::Power::UnregisterPowerSettingNotification(notify as _);
-            }
             // Selbst gesetzten Arbeitsbereich zurückgeben (wie bei den Zweitleisten).
             release_work_area(hwnd);
             let mut abd = appbar_data(hwnd);
@@ -5721,9 +5399,7 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
             tracking: null_mut(),
             fullscreen: false,
             anim: Anim::default(),
-            cpu: 0.0,
-            ram: 0.0,
-            cpu_times: (0, 0),
+            ram: memory_load().unwrap_or(0.0),
             taskmgr_icon: null_mut(),
             attention: Vec::new(),
             start: Instant::now(),
@@ -5741,11 +5417,8 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
     }
     // Eingabesprache nur im Takt prüfen, wenn sie angezeigt wird.
     arm_kbd(if with(|s| s.kbd.is_some()).unwrap_or(false) { KBD_POLL_MS } else { 0 });
-    // Bildschirm an/aus melden lassen (Leuchtrand pausiert bei dunklem Bildschirm).
-    let notify = windows_sys::Win32::System::Power::RegisterPowerSettingNotification(hwnd as _, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
-    DISPLAY_NOTIFY.store(notify as *mut c_void, Ordering::Relaxed);
     schedule_clock(hwnd);
-    SetTimer(hwnd, TIMER_CPU, 2000, None);
+    SetTimer(hwnd, TIMER_MEM, MEM_POLL_MS, None);
     SetTimer(hwnd, TIMER_SLOW, 30_000, None);
     status::watch(hwnd);
     install_win_events();
@@ -5769,10 +5442,6 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
     let settings_target = hwnd as isize;
     crate::display::watch(move || {
         PostMessageW(settings_target as HWND, WM_BAR_SETTINGS, 0, 0);
-    });
-    let notify_target = hwnd as isize;
-    crate::usage::spawn(move || {
-        PostMessageW(notify_target as HWND, WM_BAR_USAGE, 0, 0);
     });
     hwnd
 }
@@ -5938,15 +5607,12 @@ mod tests {
                     let m = metrics(size);
                     for n_tasks in [0, 3, 8, 15, 25, 40] {
                         for n_tray in [0, 4, 12] {
-                            for (primary, usage, align_left, hidden_tray) in [(true, true, false, true), (true, false, true, false), (true, true, true, false), (false, false, false, false), (false, false, true, false)] {
+                            for (primary, align_left, hidden_tray) in [(true, false, true), (true, true, false), (false, false, false), (false, true, false)] {
                                 let clock_w = [clock_fallback_w(&m), 116 * m.font / 12, 44][n_tasks % 3];
-                                let i = LayoutInput { width, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage, align_left, size, desktop_corner: n_tray != 4, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w };
+                                let i = LayoutInput { width, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, align_left, size, desktop_corner: n_tray != 4, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w };
                                 let l = layout(&i);
-                                let ctx = format!("w={width} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} usage={usage} left={align_left}");
+                                let ctx = format!("w={width} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} left={align_left}");
                                 let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr)];
-                                if l.show_usage {
-                                    all.push(("usage", l.usage));
-                                }
                                 all.extend(l.tasks.iter().map(|r| ("task", *r)));
                                 all.extend(l.tray.iter().map(|r| ("tray", *r)));
                                 all.extend(l.chevron.iter().map(|r| ("chevron", *r)));
@@ -5968,7 +5634,7 @@ mod tests {
                                     assert!(r.right - r.left >= px(dpi, BTN_MIN_W), "Button zu schmal: {ctx}");
                                 }
                                 if !primary {
-                                    assert!(l.tray.is_empty() && !l.show_usage && !non_empty(&l.taskmgr) && !non_empty(&l.kbd), "Zweitleiste mit Hauptleisten-Elementen: {ctx}");
+                                    assert!(l.tray.is_empty() && !non_empty(&l.taskmgr) && !non_empty(&l.kbd), "Zweitleiste mit Hauptleisten-Elementen: {ctx}");
                                 }
                                 if l.tasks.len() < n_tasks {
                                     dropped.push(ctx);
@@ -6028,11 +5694,6 @@ mod tests {
         assert_eq!(tux_coverage(&mask, 2, 2, 0, 0), 0.75);
     }
 
-    #[test]
-    fn glow_pulses_as_long_as_the_buttons() {
-        assert_eq!(FLASH_PULSES * FLASH_PERIOD, crate::glow::ATTENTION_PULSE_S);
-    }
-
     /// Eingabesprache sitzt wie bei Windows zwischen Infobereich und Status
     /// (senkrecht: über dem Status), auf Zweitleisten nie – in jeder Größe.
     #[test]
@@ -6069,12 +5730,12 @@ mod tests {
                     assert!(l.status.right <= l.clock.left);
                 }
             }
-            let tight = layout(&LayoutInput { width: 720, clock_w: wide, n_tasks: 3, usage: true, n_tray: 0, ..kbd_input(192, size) });
+            let tight = layout(&LayoutInput { width: 720, clock_w: wide, n_tasks: 3, n_tray: 0, ..kbd_input(192, size) });
             // Standardmaß der Größe; große Leisten weichen dort ganz auf "Normal" aus.
             let w = tight.clock.right - tight.clock.left;
             assert!(w == px(192, clock_fallback_w(&metrics(size))) || w == px(192, CLOCK_W), "{size:?}: {w}");
             // Schmale Uhr ("nur Uhrzeit") bleibt schmal, auch wenn es eng wird.
-            let narrow = layout(&LayoutInput { width: 720, clock_w: 40, n_tasks: 3, usage: true, n_tray: 0, ..kbd_input(192, size) });
+            let narrow = layout(&LayoutInput { width: 720, clock_w: 40, n_tasks: 3, n_tray: 0, ..kbd_input(192, size) });
             assert_eq!(narrow.clock.right - narrow.clock.left, px(192, 40));
         }
     }
@@ -6141,7 +5802,7 @@ mod tests {
 
     fn kbd_input(dpi: u32, size: BarSize) -> LayoutInput {
         let length = px(dpi, metrics(size).bar_h);
-        LayoutInput { width: 1920, vertical: false, length, dpi, n_tasks: 6, n_tray: 4, hidden_tray: true, battery: true, kbd: true, primary: true, usage: false, align_left: false, size, desktop_corner: true, search: 1, task_view: true, clock_w: clock_fallback_w(&metrics(size)) }
+        LayoutInput { width: 1920, vertical: false, length, dpi, n_tasks: 6, n_tray: 4, hidden_tray: true, battery: true, kbd: true, primary: true, align_left: false, size, desktop_corner: true, search: 1, task_view: true, clock_w: clock_fallback_w(&metrics(size)) }
     }
 }
 
@@ -6154,7 +5815,7 @@ mod vertical_tests {
     #[test]
     fn drag_reorders_along_bar() {
         let dpi = 96;
-        let i = LayoutInput { width: px(dpi, BAR_W_V), vertical: true, length: 1080, dpi, n_tasks: 4, n_tray: 0, hidden_tray: false, battery: true, kbd: false, primary: false, usage: false, align_left: true, size: BarSize::Normal, desktop_corner: true, search: 0, task_view: false, clock_w: CLOCK_W };
+        let i = LayoutInput { width: px(dpi, BAR_W_V), vertical: true, length: 1080, dpi, n_tasks: 4, n_tray: 0, hidden_tray: false, battery: true, kbd: false, primary: false, align_left: true, size: BarSize::Normal, desktop_corner: true, search: 0, task_view: false, clock_w: CLOCK_W };
         let l = layout(&i);
         assert_eq!(l.tasks.len(), 4);
         let t = &l.tasks;
@@ -6214,7 +5875,7 @@ mod vertical_tests {
                     for n_tasks in [0, 5, 12, 25, 40] {
                         for n_tray in [0, 3, 10] {
                             for (primary, align_left, hidden_tray) in [(true, false, true), (true, true, false), (false, false, false)] {
-                                let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage: true, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
+                                let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
                                 let l = layout(&i);
                                 let ctx = format!("len={length} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} top={align_left}");
                                 let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop)];
@@ -6222,7 +5883,6 @@ mod vertical_tests {
                                 all.extend(l.tray.iter().map(|r| ("tray", *r)));
                                 all.extend(l.chevron.iter().map(|r| ("chevron", *r)));
                                 all.extend(l.more.iter().map(|r| ("more", *r)));
-                                assert!(!l.show_usage, "Usage in senkrechter Leiste: {ctx}");
                                 for (name, r) in &all {
                                     if r.right > r.left && r.bottom > r.top {
                                         assert!(r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= length, "{name} außerhalb: {ctx}");
@@ -6446,7 +6106,7 @@ mod render {
                     small: font_face(dpi, m.font - 2, FW_NORMAL, face),
                 };
                 let text_w = clockfmt::width(&spec, &clockfmt::Font { face, size: m.font, bold }, dpi);
-                let i = LayoutInput { width: w, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks: 2, n_tray: 3, hidden_tray: true, battery: true, kbd: true, primary: true, usage: false, align_left: true, size, desktop_corner: corner, search: 0, task_view: false, clock_w: text_w + 2 * CLOCK_PAD };
+                let i = LayoutInput { width: w, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks: 2, n_tray: 3, hidden_tray: true, battery: true, kbd: true, primary: true, align_left: true, size, desktop_corner: corner, search: 0, task_view: false, clock_w: text_w + 2 * CLOCK_PAD };
                 let l = layout(&i);
                 // Leiste in einen eigenen Puffer zeichnen, dann an ihre Stelle kopieren.
                 let bh = i.length;

@@ -18,7 +18,6 @@ mod clockfmt;
 mod chat;
 mod destlist;
 mod display;
-mod glow;
 mod jumplist;
 mod kbd;
 mod keyhook;
@@ -33,7 +32,6 @@ mod status;
 mod tooltip;
 mod tray;
 mod uia;
-mod usage;
 mod util;
 mod watchdog;
 
@@ -174,10 +172,6 @@ fn main() {
             util::log(&format!("FindWindow(Shell_TrayWnd) = {h:?}, Prozess {pid} (Lightbar: {})", pid != 0 && std::process::id() != pid && h == FindWindowW(util::w16("Shell_TrayWnd").as_ptr(), null())));
             return;
         }
-        if std::env::args().nth(1).as_deref() == Some("--usage-test") {
-            usage::self_test();
-            return;
-        }
         // Wächter für eine laufende Instanz (siehe `watchdog`).
         if std::env::args().nth(1).as_deref() == Some("--watchdog") {
             if let Some(pid) = std::env::args().nth(2).and_then(|p| p.parse().ok()) {
@@ -225,7 +219,6 @@ fn main() {
         quick::create(inst);
         tooltip::create(inst);
         preview::create(inst);
-        glow::create(inst);
         calendar::create(inst);
         tray::create_overflow(inst);
         keyhook::spawn();
