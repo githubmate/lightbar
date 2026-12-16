@@ -7,33 +7,96 @@ on:
   pull_request:
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  TARGET: aarch64-pc-windows-msvc
 
 jobs:
-  build:
-    runs-on: windows-latest
+  # Native Windows 11 on Arm runner: build, test and lint on the real target,
+  # then check that the executable is an ARM64 PE (machine 0xAA64), not x64
+  # or ARM64EC.
+  arm64:
+    name: ARM64 ${{ matrix.profile }}
+    runs-on: windows-11-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [debug, release]
     steps:
       - uses: actions/checkout@v4
 
       - name: Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+          components: clippy
+
+      - name: Toolchain versions
+        run: |
+          rustc -vV
+          cargo -V
 
       - name: Build
-        run: cargo build --release --locked
+        shell: pwsh
+        run: |
+          $flag = if ('${{ matrix.profile }}' -eq 'release') { '--release' } else { '' }
+          cargo build --locked --target $env:TARGET $flag
 
-      # Optional: Artefakte zählen zum Speicherkontingent des Kontos; ist das
-      # voll, soll der Build trotzdem grün bleiben. Releases nutzen es nicht.
+      - name: Unit tests
+        shell: pwsh
+        run: |
+          $flag = if ('${{ matrix.profile }}' -eq 'release') { '--release' } else { '' }
+          cargo test --locked --target $env:TARGET $flag
+
+      # Correctness and suspicious lints fail the build; style lints are
+      # reported only (upstream code has some, fixed separately).
+      - name: Clippy
+        if: matrix.profile == 'debug'
+        run: cargo clippy --locked --target ${{ env.TARGET }} --all-targets -- -D clippy::correctness -D clippy::suspicious
+
+      - name: Verify PE architecture
+        shell: pwsh
+        run: |
+          $exe = "target/$env:TARGET/${{ matrix.profile }}/lightbar.exe"
+          $b = [System.IO.File]::ReadAllBytes($exe)
+          $pe = [BitConverter]::ToInt32($b, 0x3C)
+          if ([BitConverter]::ToUInt32($b, $pe) -ne 0x4550) { throw "no PE signature" }
+          $machine = [BitConverter]::ToUInt16($b, $pe + 4)
+          '{0}: machine 0x{1:X4}, {2} bytes' -f $exe, $machine, $b.Length
+          if ($machine -ne 0xAA64) { throw ('expected ARM64 (0xAA64), got 0x{0:X4}' -f $machine) }
+          (Get-FileHash $exe -Algorithm SHA256).Hash
+
       - name: Upload artifact
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: matrix.profile == 'release'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: lightbar
-          path: target/release/lightbar.exe
+          name: lightbar-arm64
+          path: target/aarch64-pc-windows-msvc/release/lightbar.exe
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  # Known-vulnerability scan of Cargo.lock (platform independent).
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
         with:
-          files: target/release/lightbar.exe
+          tool: cargo-audit
+      - run: cargo audit
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [arm64, audit]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lightbar-arm64
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: lightbar.exe
           generate_release_notes: true
