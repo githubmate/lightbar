@@ -130,26 +130,68 @@ unsafe fn running_in_session(name: &str) -> bool {
     found
 }
 
-/// App-ID des ShellExperienceHost (Toasts, Benachrichtigungscenter).
-const EXPERIENCE_HOST_AUMID: &str = "Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy!App";
+/// Paketfamilie des ShellExperienceHost (Toasts, Benachrichtigungscenter).
+const EXPERIENCE_HOST_FAMILY: &str = "Microsoft.Windows.ShellExperienceHost_cw5n1h2txyewy";
+const EXPERIENCE_HOST_EXE: &str = "ShellExperienceHost.exe";
 
-/// Toasts zeichnet ShellExperienceHost, nicht Explorer. Läuft er nicht,
-/// über den Aktivierungsdienst starten. Ergebnis landet im Protokoll, damit
-/// der Test auf echter Hardware zeigt, ob das reicht.
+/// App-IDs aus dem Manifest des Pakets (`<Application Id="…"`), damit nicht
+/// nur eine geratene AUMID probiert wird.
+fn experience_host_app_ids() -> Vec<String> {
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
+    let manifest = std::path::Path::new(&windir).join("SystemApps").join(EXPERIENCE_HOST_FAMILY).join("AppxManifest.xml");
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    let mut ids: Vec<String> = text
+        .split("<Application ")
+        .skip(1)
+        .filter_map(|a| a.split("Id=\"").nth(1)?.split('"').next().map(str::to_string))
+        .collect();
+    if ids.is_empty() {
+        log(&format!("Shell-Test: Manifest des Toast-Hosts nicht lesbar ({})", manifest.display()));
+        ids.push("App".into());
+    }
+    ids
+}
+
+/// Toasts zeichnet ShellExperienceHost. Ohne Explorer läuft er nicht von
+/// selbst; hier werden nacheinander alle bekannten Wege probiert und jedes
+/// Ergebnis protokolliert (der Test auf echter Hardware entscheidet, ob
+/// einer davon reicht). Läuft auf einem eigenen Thread: Zwischen den
+/// Versuchen wird je 3 s gewartet.
 pub unsafe fn ensure_experience_host() {
-    if running_in_session("ShellExperienceHost.exe") {
+    if running_in_session(EXPERIENCE_HOST_EXE) {
         log("Shell-Test: ShellExperienceHost läuft");
         return;
     }
-    use windows::core::HSTRING;
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
-    use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE};
-    let result = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
-        .and_then(|m| m.ActivateApplication(&HSTRING::from(EXPERIENCE_HOST_AUMID), &HSTRING::new(), AO_NONE));
-    match result {
-        Ok(pid) => log(&format!("Shell-Test: ShellExperienceHost gestartet (PID {pid})")),
-        Err(e) => log(&format!("Shell-Test: ShellExperienceHost nicht startbar (0x{:08X})", e.code().0)),
-    }
+    std::thread::spawn(|| unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, AO_NONE, AO_NOERRORUI};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let settle = || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            running_in_session(EXPERIENCE_HOST_EXE)
+        };
+        let manager = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER);
+        for id in experience_host_app_ids() {
+            let aumid = format!("{EXPERIENCE_HOST_FAMILY}!{id}");
+            let r = manager.as_ref().map_err(Clone::clone).and_then(|m| m.ActivateApplication(&HSTRING::from(aumid.as_str()), &HSTRING::new(), AO_NONE | AO_NOERRORUI));
+            let hr = r.as_ref().err().map_or(0, |e| e.code().0);
+            let up = settle();
+            log(&format!("Shell-Test: Toast-Host über Aktivierung von {aumid}: 0x{hr:08X}, läuft danach: {up}"));
+            if up {
+                return;
+            }
+        }
+        for uri in ["ms-actioncenter:", "ms-actioncenter:controlcenter"] {
+            let ok = crate::util::shell_exec("open", uri, "");
+            let up = settle();
+            log(&format!("Shell-Test: Toast-Host über {uri}: gestartet {ok}, läuft danach: {up}"));
+            if up {
+                return;
+            }
+        }
+        log("Shell-Test: Toast-Host ließ sich nicht starten");
+    });
 }
 
 /// Nach dem Anlegen der Leiste: Explorers Shell regulär beenden. Gewartet
