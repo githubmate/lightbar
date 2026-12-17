@@ -2970,6 +2970,11 @@ pub unsafe fn schedule_refresh() {
 }
 
 /// Bei Vollbild ausblenden, danach wieder zeigen – wie die Windows-Leiste.
+/// Läuft im Vordergrund eine Vollbild-App (Stand der letzten Prüfung)?
+pub fn is_fullscreen() -> bool {
+    with(|s| s.fullscreen).unwrap_or(false)
+}
+
 unsafe fn update_fullscreen(hwnd: HWND) {
     let now = foreground_fullscreen(hwnd);
     let changed = with(|s| std::mem::replace(&mut s.fullscreen, now) != now).unwrap_or(false);

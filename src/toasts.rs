@@ -34,6 +34,8 @@ use crate::util::*;
 const WM_TOAST_NEW: u32 = WM_APP + 1;
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 6000;
+/// Nachsehen, ob die Datenbank sich geändert hat (siehe Beobachter).
+const POLL_MS: u32 = 2000;
 /// Höchstens so viele Toasts in der Liste (Win+N) und in der Warteschlange.
 const HISTORY: usize = 20;
 const QUEUE: usize = 5;
@@ -48,6 +50,8 @@ pub struct Toast {
     pub body: String,
     /// Protokoll-Aktivierung (`activationType="protocol"`): URI zum Öffnen.
     pub uri: Option<String>,
+    /// `launch`-Argumente für die Aktivierung der App beim Klick.
+    pub launch: String,
 }
 
 static HWND_POP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -177,6 +181,18 @@ unsafe fn query(db: &Db, after: i64, newest: usize) -> (i64, Vec<Toast>) {
     (max, out)
 }
 
+/// Ändert sich, sobald eine andere Verbindung schreibt (SQLite `data_version`).
+unsafe fn data_version(db: &Db) -> i64 {
+    let sql = db.0;
+    let mut stmt = null_mut();
+    if (sql.prepare)(db.1, c"PRAGMA data_version".as_ptr() as _, -1, &mut stmt, null_mut()) != 0 || stmt.is_null() {
+        return 0;
+    }
+    let v = if (sql.step)(stmt) == SQLITE_ROW { (sql.col_int64)(stmt, 0) } else { 0 };
+    (sql.finalize)(stmt);
+    v
+}
+
 unsafe fn max_id(db: &Db) -> i64 {
     let sql = db.0;
     let mut stmt = null_mut();
@@ -231,7 +247,8 @@ pub fn parse(aumid: &str, xml: &str) -> Option<Toast> {
     }
     let uri = (attr(xml, "toast", "activationType").as_deref() == Some("protocol")).then(|| attr(xml, "toast", "launch")).flatten();
     let title = texts.remove(0);
-    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri })
+    let launch = attr(xml, "toast", "launch").unwrap_or_default();
+    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri, launch })
 }
 
 // ------------------------------------------------------------ Beobachter
@@ -288,12 +305,35 @@ pub unsafe fn start(inst: HINSTANCE) {
         }
         let mut last = last;
         let handles = [stop, change];
-        while WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 + 1 {
-            // Ein Toast schreibt mehrmals: kurz sammeln (endet sofort bei STOP).
-            if WaitForSingleObject(stop, 200) == WAIT_OBJECT_0 {
-                break;
+        // Der Benachrichtigungsdienst hält die Datenbank offen und schreibt ins
+        // WAL: Ordnerbenachrichtigungen kommen dann oft nicht (Test auf dem
+        // ARM64-Gerät). Deshalb zusätzlich alle 2 s `PRAGMA data_version` auf
+        // einer offen gehaltenen Verbindung – eine Abfrage des gemeinsamen
+        // Speichers, kein Lesen der Datei.
+        let mut watch_db = open_db();
+        let mut version = watch_db.as_ref().map_or(0, |d| data_version(d));
+        loop {
+            match WaitForMultipleObjects(2, handles.as_ptr(), 0, POLL_MS) {
+                WAIT_OBJECT_0 => break,
+                w if w == WAIT_OBJECT_0 + 1 => {
+                    // Ein Toast schreibt mehrmals: kurz sammeln (endet sofort bei STOP).
+                    if WaitForSingleObject(stop, 200) == WAIT_OBJECT_0 {
+                        break;
+                    }
+                    FindNextChangeNotification(change);
+                }
+                WAIT_TIMEOUT => {
+                    if watch_db.is_none() {
+                        watch_db = open_db();
+                    }
+                    let v = watch_db.as_ref().map_or(0, |d| data_version(d));
+                    if v == version {
+                        continue;
+                    }
+                    version = v;
+                }
+                _ => break,
             }
-            FindNextChangeNotification(change);
             let Some(db) = open_db() else { continue };
             let (max, new) = query(&db, last, 0);
             drop(db);
@@ -374,16 +414,10 @@ unsafe fn fonts(dpi: u32) -> [HFONT; 3] {
 const ROW_H: i32 = 76;
 const WIDTH: i32 = 364;
 
-/// Läuft im Vordergrund eine Vollbild-App? Dann kein Popup (Toast bleibt in der Liste).
+/// Läuft im Vordergrund eine Vollbild-App? Dann kein Popup (Toast bleibt in
+/// der Liste). Dieselbe Erkennung wie die Leiste (maximierte Fenster zählen nicht).
 unsafe fn fullscreen() -> bool {
-    let fg = GetForegroundWindow();
-    if fg.is_null() || fg == GetShellWindow() {
-        return false;
-    }
-    let mut r: RECT = std::mem::zeroed();
-    GetWindowRect(fg, &mut r);
-    let m = work_area_at(r.left + 1, r.top + 1);
-    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+    crate::bar::is_fullscreen()
 }
 
 /// Fenster unten rechts im Arbeitsbereich für `rows` Zeilen platzieren und zeigen.
@@ -441,13 +475,35 @@ pub unsafe fn toggle_list() {
     }
 }
 
-/// Toast "öffnen": Protokoll-URI oder die App selbst.
+/// Toast "öffnen" wie Windows: Protokoll-URI, sonst der Toast-Aktivator der
+/// App (COM, `INotificationActivationCallback`, mit den `launch`-Argumenten),
+/// sonst die App selbst. Auf eigenem Thread: Der Aktivator kann erst starten.
 unsafe fn open(t: &Toast) {
-    match &t.uri {
-        Some(u) if !u.is_empty() => shell_open(u, "", SW_SHOWNORMAL),
-        _ if !t.aumid.is_empty() => crate::apps::launch(&t.aumid),
-        _ => {}
+    if let Some(u) = t.uri.as_deref().filter(|u| !u.is_empty()) {
+        shell_open(u, "", SW_SHOWNORMAL);
+        return;
     }
+    if t.aumid.is_empty() {
+        return;
+    }
+    let (aumid, launch) = (t.aumid.clone(), t.launch.clone());
+    std::thread::spawn(move || unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Notifications::INotificationActivationCallback;
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let activated = crate::apps::toast_activator(&aumid).is_some_and(|clsid| {
+            let r = CoCreateInstance::<_, INotificationActivationCallback>(&clsid, None, CLSCTX_LOCAL_SERVER)
+                .and_then(|cb| cb.Activate(&HSTRING::from(aumid.as_str()), &HSTRING::from(launch.as_str()), &[]));
+            if let Err(e) = &r {
+                log(&format!("Toasts: Aktivator der App fehlgeschlagen (0x{:08X})", e.code().0));
+            }
+            r.is_ok()
+        });
+        if !activated {
+            crate::apps::launch(&aumid);
+        }
+    });
 }
 
 /// Die Toasts, die gerade gezeichnet werden (Liste: neueste zuerst).
@@ -500,6 +556,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TOAST_NEW => {
             let new = INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
             let quiet = fullscreen();
+            if quiet {
+                log("Toasts: Vollbild im Vordergrund – kein Popup");
+            }
             let idle = UI.with(|u| {
                 let mut u = u.borrow_mut();
                 for t in new {

@@ -500,3 +500,10 @@ pub fn app_name(aumid: &str) -> String {
     });
     name
 }
+
+/// CLSID des Toast-Aktivators einer App (aus ihrer Startmenü-Verknüpfung).
+pub unsafe fn toast_activator(aumid: &str) -> Option<windows::core::GUID> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ToastActivatorCLSID;
+    let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{aumid}")), None::<&IBindCtx>).ok()?;
+    item.GetCLSID(&PKEY_AppUserModel_ToastActivatorCLSID).ok().filter(|g| *g != windows::core::GUID::zeroed())
+}
