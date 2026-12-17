@@ -112,6 +112,18 @@ pub fn launch(id: &str) {
         if id.contains('!') && !crate::shellmode::active() && activate(id) {
             return;
         }
+        // Ohne Explorer: Store-Apps mit App-Ausführungsalias über diesen starten
+        // (`%LOCALAPPDATA%\Microsoft\WindowsApps\<Familie>\<alias>.exe`). Den
+        // Paketstart übernimmt dabei Windows selbst, nicht Explorer.
+        if id.contains('!') && crate::shellmode::active() {
+            if let Some(alias) = execution_alias(id) {
+                let ok = crate::util::shell_exec("open", &alias, "");
+                crate::util::log(&format!("App-Start über Ausführungsalias: {ok}"));
+                if ok {
+                    return;
+                }
+            }
+        }
         if let Some((path, args)) = desktop_target(id) {
             if crate::util::shell_exec("open", &path, &args) {
                 return;
@@ -121,7 +133,7 @@ pub fn launch(id: &str) {
         // "Klasse nicht registriert" in einem neuen explorer.exe – der hält
         // dann auch das Beenden von Explorer auf.
         if crate::shellmode::active() {
-            crate::util::log("App-Start: Store-App ohne Explorer nicht startbar");
+            crate::util::log("App-Start: Store-App ohne Ausführungsalias – ohne Explorer nicht startbar");
             return;
         }
         crate::util::log("App-Start: kein direkter Weg, über die Shell");
@@ -129,6 +141,25 @@ pub fn launch(id: &str) {
             shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL)
         }
     }
+}
+
+/// Ausführungsalias einer Store-App (`Familie!App`). Hat das Paket mehrere,
+/// zählt der, dessen Name der App-ID am nächsten kommt, sonst der erste.
+fn execution_alias(aumid: &str) -> Option<String> {
+    let (family, app) = aumid.split_once('!')?;
+    let dir = std::path::Path::new(&std::env::var("LOCALAPPDATA").ok()?).join("Microsoft").join("WindowsApps").join(family);
+    let mut exes: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")))
+        .collect();
+    exes.sort();
+    let app = app.to_lowercase();
+    let best = exes
+        .iter()
+        .find(|p| p.file_stem().is_some_and(|s| app.contains(&s.to_string_lossy().to_lowercase())))
+        .or(exes.first())?;
+    Some(best.to_string_lossy().into_owned())
 }
 
 /// Store-App über IApplicationActivationManager starten.
