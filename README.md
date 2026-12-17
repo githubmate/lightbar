@@ -59,7 +59,7 @@ Honest answer, based on what was measured and built – including where it is *n
 - **Task Manager button** with a live memory meter
 - Subtle animations (popups, button indicators)
 - **Claude / Codex usage** (5-hour and weekly limits) – optional, off by default, see notes
-- **Presentation mode** hides your name, files and history with one click – handy for streaming. Windows has nothing like it.
+- **Presentation mode** for streaming or screen sharing – hides your name, recent files, file search results and usage
 - **Follows your Windows settings** – taskbar alignment (left or centred, also where the Start menu opens) and "Show my taskbar on all displays"
 - **Multiple monitors** – taskbars on other displays show Start, apps and the clock, like Windows; choose per display which ones get a taskbar and whether new displays get one (right-click → Bildschirme); flyouts open on the display you clicked; full-screen apps hide only the taskbar on their display
 - **Small and portrait screens** – when space runs out, tray icons move into the overflow, the usage display hides, buttons get narrower, and remaining apps go behind a "…" button instead of overlapping
