@@ -91,9 +91,20 @@ unsafe fn process_name(pid: u32) -> Option<String> {
 }
 
 /// Explorer als Shell starten, falls keine Explorer-Shell läuft.
-pub unsafe fn start_explorer() {
+///
+/// Ist Lightbar als Shell registriert (`shellreg`), würde `explorer.exe` nur
+/// ein Ordnerfenster. Dann wird der Eintrag vorher entfernt; `keep` setzt ihn
+/// wieder, sobald Explorers Leiste da ist (Beenden über das Menü: nächste
+/// Anmeldung wieder mit Lightbar). Ohne `keep` (Wächter gibt auf) bleibt er
+/// entfernt: Bis zur erneuten Registrierung ist Explorer wieder die Shell.
+pub unsafe fn start_explorer(keep: bool) {
     if !explorer_tray(null_mut()).is_null() {
         return;
+    }
+    let registered = crate::shellreg::value().filter(|_| crate::shellreg::installed());
+    if registered.is_some() {
+        let ok = crate::shellreg::set(None);
+        log(&format!("Shell-Registrierung für Explorers Start entfernt: {ok} (wird wieder gesetzt: {keep})"));
     }
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let exe = std::path::Path::new(&windir).join("explorer.exe");
@@ -103,6 +114,33 @@ pub unsafe fn start_explorer() {
     match std::process::Command::new(&exe).spawn() {
         Ok(_) => log(&format!("Shell-Test: Explorer wieder gestartet (andere explorer.exe liefen: {others})")),
         Err(e) => log(&format!("Shell-Test: Explorer konnte nicht gestartet werden ({e})")),
+    }
+    if let (Some(v), true) = (registered, keep) {
+        // Explorer liest den Eintrag beim Start: erst wieder setzen, wenn seine
+        // Leiste steht (höchstens 30 s; nur dieses eine Mal beim Beenden).
+        let t = std::time::Instant::now();
+        while explorer_tray(null_mut()).is_null() && t.elapsed().as_secs() < 30 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let ok = crate::shellreg::set(Some(&v));
+        log(&format!("Shell-Registrierung wieder gesetzt: {ok} (Explorer-Leiste nach {} ms)", t.elapsed().as_millis()));
+    }
+}
+
+/// Von der Anmeldung als registrierte Shell gestartet?
+pub fn login() -> bool {
+    std::env::args().nth(2).as_deref() == Some(crate::shellreg::LOGIN_ARG)
+}
+
+/// Winlogon mitteilen, dass die Shell bereit ist (wie Explorer und andere
+/// Shells; ohne Wirkung, wenn es die Ereignisse nicht gibt).
+pub unsafe fn signal_ready() {
+    for name in ["Global\\msgina: ShellReadyEvent", "Local\\ShellDesktopSwitchEvent"] {
+        let h = OpenEventW(EVENT_MODIFY_STATE, 0, w16(name).as_ptr());
+        if !h.is_null() {
+            SetEvent(h);
+            CloseHandle(h);
+        }
     }
 }
 

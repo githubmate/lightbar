@@ -210,7 +210,7 @@ pub unsafe fn run(pid: u32) {
                 // Shell-Test: Explorer erst starten, wenn Lightbar wirklich weg ist
                 // (aus dem endenden Prozess heraus kam Explorer nicht zuverlässig hoch).
                 if crate::shellmode::active() && GetSystemMetrics(SM_SHUTTINGDOWN) == 0 {
-                    crate::shellmode::start_explorer();
+                    crate::shellmode::start_explorer(true);
                 }
                 close(proc);
                 close(prev);
@@ -245,7 +245,7 @@ pub unsafe fn run(pid: u32) {
         if crate::shell::no_restart_requested() {
             log(&format!("Wächter: {reason} – Beenden durch Installation/Wiederherstellung, kein Neustart"));
             if crate::shellmode::active() {
-                crate::shellmode::start_explorer();
+                crate::shellmode::start_explorer(true);
             }
             return;
         }
@@ -283,6 +283,8 @@ unsafe fn give_up() {
     // Fenster der eigenen virtuellen Desktops wieder zeigen.
     crate::vdesk::recover();
     if crate::shellmode::active() {
-        crate::shellmode::start_explorer();
+        crate::shellmode::start_explorer(false);
+    } else if crate::shellreg::installed() {
+        crate::shellreg::set(None);
     }
 }

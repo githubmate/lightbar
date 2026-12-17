@@ -27,7 +27,9 @@ mod quick;
 mod settings;
 mod shell;
 mod shellmode;
+mod shellreg;
 mod shortcuts;
+mod startup;
 mod start;
 mod taskband;
 mod status;
@@ -192,6 +194,10 @@ fn main() {
             }
             return;
         }
+        // --install-shell / --uninstall-shell (Lightbar als Shell dieses Benutzers)
+        if shellreg::handle_args() {
+            return;
+        }
         // --install / --uninstall / --restore
         if shell::handle_args() {
             return;
@@ -234,7 +240,7 @@ fn main() {
             // Evtl. hat eine abgestürzte Vorgängerin Explorers Leiste versteckt.
             shell::restore();
             if shellmode::active() && !watchdog::WATCHING.load(std::sync::atomic::Ordering::Relaxed) {
-                shellmode::start_explorer();
+                shellmode::start_explorer(false);
             }
             return;
         }
@@ -255,6 +261,12 @@ fn main() {
             shell::takeover();
         }
         bar::schedule_rehide();
+        // Als registrierte Shell von der Anmeldung gestartet: Winlogon Bescheid
+        // geben und die Autostart-Programme starten (sonst Explorers Aufgabe).
+        if shellmode::active() && shellmode::login() {
+            shellmode::signal_ready();
+            startup::spawn();
+        }
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -269,7 +281,7 @@ fn main() {
         // Shell-Test: Explorer wieder als Shell starten.
         // Sonst übernimmt das der Wächter, sobald dieser Prozess beendet ist.
         if shellmode::active() && !watchdog::WATCHING.load(std::sync::atomic::Ordering::Relaxed) {
-            shellmode::start_explorer();
+            shellmode::start_explorer(true);
         }
         // Sofort beenden: Das Freigeben der Shell-Objekte (App-Katalog, COM)
         // beim regulären Prozessende kann blockieren – dann hinge ein
