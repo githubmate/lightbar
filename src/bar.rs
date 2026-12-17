@@ -695,6 +695,8 @@ struct LayoutInput {
     /// Gibt es ausgeblendete Tray-Icons (Überlauf-Pfeil nötig)?
     hidden_tray: bool,
     battery: bool,
+    /// Akkustand in Prozent neben dem Symbol (nur waagerecht).
+    battery_pct: bool,
     /// Eingabesprache anzeigen (mehrere Layouts, nur Hauptleiste).
     kbd: bool,
     /// Hauptleiste: mit Infobereich, Status, Usage und Task-Manager. Zweitleisten
@@ -791,7 +793,8 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     let status = if i.primary {
         let glyphs = 2 + i.battery as i32;
         let status_r = clock.left - px(dpi, 4);
-        RECT { left: status_r - glyphs * px(dpi, m.glyph_w) - px(dpi, 16), top, right: status_r, bottom }
+        let pct = if i.battery && i.battery_pct { px(dpi, pct_w(&m)) } else { 0 };
+        RECT { left: status_r - glyphs * px(dpi, m.glyph_w) - px(dpi, 16) - pct, top, right: status_r, bottom }
     } else {
         RECT { left: clock.left, right: clock.left, ..empty }
     };
@@ -1027,6 +1030,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
         n_tray: tray.len(),
         hidden_tray: tray::has_hidden(),
         battery,
+        battery_pct: settings.battery_percent && !vertical,
         kbd: kbd && settings.input_lang,
         primary,
         usage: settings.show_usage && !settings.presentation && (settings.usage_claude || settings.usage_codex),
@@ -1839,6 +1843,7 @@ unsafe fn bar_menu(hwnd: HWND) {
                 Item::Label(t!("Eingabesprache anzeigen (nur ein Tastaturlayout)", "Show input language (only one keyboard layout)"))
             },
             Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
+            Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
             Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
             Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
             Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
@@ -1898,6 +1903,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         5 => crate::settings::update(|s| s.mono_tray = !s.mono_tray),
         18 => crate::settings::update(|s| s.presentation = !s.presentation),
         30 => crate::shortcuts::edit(),
+        33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
         31 => {
             crate::workspace::save_current();
         }
@@ -2335,6 +2341,17 @@ unsafe fn status_menu(hwnd: HWND) {
 
 /// Index des Status-Symbols (0 = Netz, 1 = Lautstärke, 2 = Akku) an x; gleiche
 /// Aufteilung wie beim Zeichnen (n Symbole à gw, mittig im Bereich).
+/// Breite der Prozentanzeige neben dem Akkusymbol (logische Pixel, „100%“).
+fn pct_w(m: &Metrics) -> i32 {
+    m.font * 5 / 2 + 4
+}
+
+/// Rechte Kante der Status-Symbole: ohne die Prozentanzeige des Akkus.
+unsafe fn status_glyphs_right(l: &Layout, dpi: u32, battery: bool) -> i32 {
+    let on = battery && crate::settings::get().battery_percent && !crate::display::edge().vertical();
+    l.status.right - if on { px(dpi, pct_w(&metrics(bar_size()))) } else { 0 }
+}
+
 fn status_glyph_at(left: i32, right: i32, n: i32, glyph_w: i32, x: i32) -> Option<usize> {
     let avail = right - left;
     let gw = glyph_w.min(avail / n.max(1));
@@ -2351,7 +2368,8 @@ unsafe fn on_volume_glyph(hwnd: HWND, x: i32) -> bool {
     let Some((l, _)) = current_layout(hwnd) else { return false };
     let battery = with(|s| s.status.as_ref().and_then(|s| s.battery)).flatten().is_some();
     let n = 2 + battery as i32;
-    status_glyph_at(l.status.left, l.status.right, n, px(bar_dpi(hwnd), metrics(bar_size()).glyph_w), x) == Some(1)
+    let dpi = bar_dpi(hwnd);
+    status_glyph_at(l.status.left, status_glyphs_right(&l, dpi, battery), n, px(dpi, metrics(bar_size()).glyph_w), x) == Some(1)
 }
 
 /// Rechtsklick auf das Lautstärkesymbol: Ausgabe- und Eingabegeräte (Haken =
@@ -4737,7 +4755,8 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(s) = status.as_ref().filter(|_| l.status.right > l.status.left) {
             // Symbolbreite nach Platz (schmale senkrechte Leiste), mittig verteilt.
             let n = 2 + battery.is_some() as i32;
-            let avail = l.status.right - l.status.left;
+            let glyphs_right = status_glyphs_right(&l, dpi, battery.is_some());
+            let avail = glyphs_right - l.status.left;
             let gw = px(dpi, m.glyph_w).min(avail / n);
             let mut gx = l.status.left + (avail - n * gw) / 2;
             let mut glyph = |g: &str| {
@@ -4748,6 +4767,10 @@ unsafe fn paint(hwnd: HWND) {
             glyph(status::volume_glyph(s.volume, s.muted));
             if let Some((p, charging)) = battery {
                 glyph(&status::battery_glyph(p, charging));
+                if glyphs_right < l.status.right {
+                    let r = RECT { left: gx, right: l.status.right - px(dpi, 6), ..l.status };
+                    text(dc, &format!("{p}%"), &r, font, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                }
             }
         }
 
@@ -5950,7 +5973,7 @@ mod tests {
                         for n_tray in [0, 4, 12] {
                             for (primary, usage, align_left, hidden_tray) in [(true, true, false, true), (true, false, true, false), (true, true, true, false), (false, false, false, false), (false, false, true, false)] {
                                 let clock_w = [clock_fallback_w(&m), 116 * m.font / 12, 44][n_tasks % 3];
-                                let i = LayoutInput { width, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage, align_left, size, desktop_corner: n_tray != 4, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w };
+                                let i = LayoutInput { width, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks, n_tray, hidden_tray, battery: true, battery_pct: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage, align_left, size, desktop_corner: n_tray != 4, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w };
                                 let l = layout(&i);
                                 let ctx = format!("w={width} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} usage={usage} left={align_left}");
                                 let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr)];
@@ -6146,7 +6169,7 @@ mod tests {
 
     fn kbd_input(dpi: u32, size: BarSize) -> LayoutInput {
         let length = px(dpi, metrics(size).bar_h);
-        LayoutInput { width: 1920, vertical: false, length, dpi, n_tasks: 6, n_tray: 4, hidden_tray: true, battery: true, kbd: true, primary: true, usage: false, align_left: false, size, desktop_corner: true, search: 1, task_view: true, clock_w: clock_fallback_w(&metrics(size)) }
+        LayoutInput { width: 1920, vertical: false, length, dpi, n_tasks: 6, n_tray: 4, hidden_tray: true, battery: true, battery_pct: true, kbd: true, primary: true, usage: false, align_left: false, size, desktop_corner: true, search: 1, task_view: true, clock_w: clock_fallback_w(&metrics(size)) }
     }
 }
 
@@ -6159,7 +6182,7 @@ mod vertical_tests {
     #[test]
     fn drag_reorders_along_bar() {
         let dpi = 96;
-        let i = LayoutInput { width: px(dpi, BAR_W_V), vertical: true, length: 1080, dpi, n_tasks: 4, n_tray: 0, hidden_tray: false, battery: true, kbd: false, primary: false, usage: false, align_left: true, size: BarSize::Normal, desktop_corner: true, search: 0, task_view: false, clock_w: CLOCK_W };
+        let i = LayoutInput { width: px(dpi, BAR_W_V), vertical: true, length: 1080, dpi, n_tasks: 4, n_tray: 0, hidden_tray: false, battery: true, battery_pct: true, kbd: false, primary: false, usage: false, align_left: true, size: BarSize::Normal, desktop_corner: true, search: 0, task_view: false, clock_w: CLOCK_W };
         let l = layout(&i);
         assert_eq!(l.tasks.len(), 4);
         let t = &l.tasks;
@@ -6219,7 +6242,7 @@ mod vertical_tests {
                     for n_tasks in [0, 5, 12, 25, 40] {
                         for n_tray in [0, 3, 10] {
                             for (primary, align_left, hidden_tray) in [(true, false, true), (true, true, false), (false, false, false)] {
-                                let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage: true, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
+                                let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, battery_pct: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage: true, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
                                 let l = layout(&i);
                                 let ctx = format!("len={length} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} top={align_left}");
                                 let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop)];
@@ -6451,7 +6474,7 @@ mod render {
                     small: font_face(dpi, m.font - 2, FW_NORMAL, face),
                 };
                 let text_w = clockfmt::width(&spec, &clockfmt::Font { face, size: m.font, bold }, dpi);
-                let i = LayoutInput { width: w, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks: 2, n_tray: 3, hidden_tray: true, battery: true, kbd: true, primary: true, usage: false, align_left: true, size, desktop_corner: corner, search: 0, task_view: false, clock_w: text_w + 2 * CLOCK_PAD };
+                let i = LayoutInput { width: w, vertical: false, length: px(dpi, m.bar_h), dpi, n_tasks: 2, n_tray: 3, hidden_tray: true, battery: true, battery_pct: true, kbd: true, primary: true, usage: false, align_left: true, size, desktop_corner: corner, search: 0, task_view: false, clock_w: text_w + 2 * CLOCK_PAD };
                 let l = layout(&i);
                 // Leiste in einen eigenen Puffer zeichnen, dann an ihre Stelle kopieren.
                 let bh = i.length;
