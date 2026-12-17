@@ -40,7 +40,9 @@ const KILL_WAIT_MS: u32 = 5_000;
 /// Beim Start: Testmodus aus Argument oder Umgebung übernehmen. Die
 /// Umgebungsvariable wird danach entfernt; `child_env` setzt sie gezielt.
 pub fn init() {
-    let on = std::env::args().nth(1).as_deref() == Some(ARG) || std::env::var_os(ENV).is_some();
+    // Als Shell registriert (`--install-shell`): auch ohne Argument als Shell
+    // starten – sonst liefe Lightbar nach einem manuellen Start neben Explorer.
+    let on = std::env::args().nth(1).as_deref() == Some(ARG) || std::env::var_os(ENV).is_some() || (std::env::args().len() == 1 && crate::shellreg::installed());
     std::env::remove_var(ENV);
     ACTIVE.store(on, Ordering::Relaxed);
 }
