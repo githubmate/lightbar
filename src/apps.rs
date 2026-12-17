@@ -107,7 +107,9 @@ unsafe fn display(item: &IShellItem, kind: SIGDN) -> Option<String> {
 /// - erst danach die alten Wege als Rückfallebene.
 pub fn launch(id: &str) {
     unsafe {
-        if id.contains('!') && activate(id) {
+        // Der Aktivierungsdienst läuft in Explorer: ohne ihn blockiert der
+        // Aufruf ~45 s und scheitert dann (0x80040900) – im Shell-Test gar nicht erst.
+        if id.contains('!') && !crate::shellmode::active() && activate(id) {
             return;
         }
         if let Some((path, args)) = desktop_target(id) {

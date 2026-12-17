@@ -42,6 +42,8 @@ const LIST_ROWS: usize = 8;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Toast {
     pub aumid: String,
+    /// Anzeigename der App (auf dem Beobachter-Thread bestimmt, nie auf dem UI-Thread).
+    pub app: String,
     pub title: String,
     pub body: String,
     /// Protokoll-Aktivierung (`activationType="protocol"`): URI zum Öffnen.
@@ -50,6 +52,8 @@ pub struct Toast {
 
 static HWND_POP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 static INBOX: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// Verlauf beim Start (vom Beobachter-Thread, mit App-Namen).
+static HISTORY_INIT: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 /// Beendet den Beobachter (manuelles Ereignis, beim Ende von Lightbar gesetzt).
 static STOP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 
@@ -227,7 +231,7 @@ pub fn parse(aumid: &str, xml: &str) -> Option<Toast> {
     }
     let uri = (attr(xml, "toast", "activationType").as_deref() == Some("protocol")).then(|| attr(xml, "toast", "launch")).flatten();
     let title = texts.remove(0);
-    Some(Toast { aumid: aumid.to_string(), title, body: texts.join("\n"), uri })
+    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri })
 }
 
 // ------------------------------------------------------------ Beobachter
@@ -240,13 +244,12 @@ pub unsafe fn start(inst: HINSTANCE) {
     }
     let Some(dir) = db_dir() else { return };
     let Some(db) = open_db() else { return };
-    let (last, recent) = (max_id(&db), query(&db, 0, HISTORY).1);
+    let last = max_id(&db);
     drop(db);
     let hwnd = create(inst);
     if hwnd.is_null() {
         return;
     }
-    UI.with(|u| u.borrow_mut().history = recent.into());
     let stop = CreateEventW(null(), 1, 0, null());
     let change = FindFirstChangeNotificationW(w16(&dir.to_string_lossy()).as_ptr(), 0, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
     if stop.is_null() || change == INVALID_HANDLE_VALUE {
@@ -261,6 +264,28 @@ pub unsafe fn start(inst: HINSTANCE) {
     let (stop, change, hwnd) = (stop as isize, change as isize, hwnd as isize);
     std::thread::spawn(move || unsafe {
         let (stop, change) = (stop as HANDLE, change as HANDLE);
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+        let named = |mut v: Vec<Toast>| {
+            for t in &mut v {
+                t.app = crate::apps::app_name(&t.aumid);
+            }
+            v
+        };
+        let deliver = |v: Vec<Toast>| {
+            if let Ok(mut inbox) = INBOX.lock() {
+                inbox.extend(v);
+            }
+            PostMessageW(hwnd as HWND, WM_TOAST_NEW, 0, 0);
+        };
+        // Verlauf für Win+N (ohne Popup: `last` ist schon gesetzt).
+        if let Some(db) = open_db() {
+            let recent = named(query(&db, 0, HISTORY).1);
+            drop(db);
+            if let Ok(mut h) = HISTORY_INIT.lock() {
+                *h = recent;
+            }
+            PostMessageW(hwnd as HWND, WM_TOAST_NEW, 1, 0);
+        }
         let mut last = last;
         let handles = [stop, change];
         while WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 + 1 {
@@ -271,12 +296,13 @@ pub unsafe fn start(inst: HINSTANCE) {
             FindNextChangeNotification(change);
             let Some(db) = open_db() else { continue };
             let (max, new) = query(&db, last, 0);
+            drop(db);
+            if max != last {
+                log(&format!("Toasts: {} neu (Id {last} → {max})", new.len()));
+            }
             last = max;
             if !new.is_empty() {
-                if let Ok(mut inbox) = INBOX.lock() {
-                    inbox.extend(new);
-                }
-                PostMessageW(hwnd as HWND, WM_TOAST_NEW, 0, 0);
+                deliver(named(new));
             }
         }
         FindCloseChangeNotification(change);
@@ -447,7 +473,7 @@ unsafe fn paint(hwnd: HWND) {
             let top = px(dpi, 4) + px(dpi, ROW_H) * i as i32;
             let (l, r) = (px(dpi, 16), w - px(dpi, 16));
             let line = |y: i32, hgt: i32| RECT { left: l, top: top + px(dpi, y), right: r, bottom: top + px(dpi, y + hgt) };
-            text(dc, &crate::apps::app_name(&t.aumid), &line(8, 16), small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &t.app, &line(8, 16), small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
             text(dc, &t.title, &line(25, 20), bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
             text(dc, &t.body, &line(45, 30), body, SUBTEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
             if i + 1 < items.len() {
@@ -459,6 +485,18 @@ unsafe fn paint(hwnd: HWND) {
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_TOAST_NEW if wp == 1 => {
+            let recent = HISTORY_INIT.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                let newer: Vec<Toast> = u.history.drain(..).collect();
+                u.history = recent.into_iter().chain(newer).collect();
+                while u.history.len() > HISTORY {
+                    u.history.pop_front();
+                }
+            });
+            0
+        }
         WM_TOAST_NEW => {
             let new = INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
             let quiet = fullscreen();
