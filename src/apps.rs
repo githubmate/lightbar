@@ -115,6 +115,9 @@ pub fn launch(id: &str) {
         // Ohne Explorer: Store-Apps mit App-Ausführungsalias über diesen starten
         // (`%LOCALAPPDATA%\Microsoft\WindowsApps\<Familie>\<alias>.exe`). Den
         // Paketstart übernimmt dabei Windows selbst, nicht Explorer.
+        if crate::shellmode::active() && launch_without_explorer(id) {
+            return;
+        }
         if id.contains('!') && crate::shellmode::active() {
             if let Some(alias) = execution_alias(id) {
                 let ok = crate::util::shell_exec("open", &alias, "");
@@ -141,6 +144,34 @@ pub fn launch(id: &str) {
             shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL)
         }
     }
+}
+
+/// Apps ohne Ausführungsalias, die einen anderen Weg ohne Explorer haben:
+/// Datei-Explorer als Ordnerfenster, Einstellungen und Store über ihr
+/// Protokoll. Protokollstarts laufen auf einem eigenen Thread – ob Windows sie
+/// ohne Explorer bedient, zeigt das Protokoll (ein Hänger träfe nicht die Leiste).
+fn launch_without_explorer(id: &str) -> bool {
+    let family = id.split('!').next().unwrap_or(id).to_lowercase();
+    if id.eq_ignore_ascii_case("Microsoft.Windows.Explorer") {
+        // Mit einem Ordner als Argument öffnet explorer.exe nur ein Fenster
+        // und wird nicht zur Shell.
+        let home = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into());
+        let ok = unsafe { crate::util::shell_exec("open", "explorer.exe", &format!("\"{home}\"")) };
+        crate::util::log(&format!("App-Start Datei-Explorer (Ordnerfenster): {ok}"));
+        return ok;
+    }
+    let uri = match family.as_str() {
+        "microsoft.windowsstore_8wekyb3d8bbwe" => "ms-windows-store:",
+        "windows.immersivecontrolpanel_cw5n1h2txyewy" => "ms-settings:",
+        _ => return false,
+    };
+    std::thread::spawn(move || unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        let t = std::time::Instant::now();
+        let ok = crate::util::shell_exec("open", uri, "");
+        crate::util::log(&format!("App-Start über {uri}: {ok} (nach {} ms)", t.elapsed().as_millis()));
+    });
+    true
 }
 
 /// Ausführungsalias einer Store-App (`Familie!App`). Hat das Paket mehrere,
