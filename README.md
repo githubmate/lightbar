@@ -1,6 +1,6 @@
 # Lightbar (ARM64 stability fork)
 
-> **This is a fork of [SauerExe/lightbar](https://github.com/SauerExe/lightbar)** aimed at a minimal, leak-free build for native Windows 11 ARM64 (`aarch64-pc-windows-msvc`). The Claude/Codex usage display and the animated glow edge have been removed, and the Task Manager button shows live memory use instead of CPU. The optional AI assistant in the Start menu is kept; it is the only part that makes network requests, and only after it has been set up. The measurements below are upstream's (x64) and have not been repeated for this fork yet.
+> **This is a fork of [SauerExe/lightbar](https://github.com/SauerExe/lightbar)** aimed at a minimal, leak-free build for native Windows 11 ARM64 (`aarch64-pc-windows-msvc`). The animated glow edge has been removed, and the Task Manager button shows live memory use instead of CPU. The optional AI assistant and the optional Claude/Codex usage display are kept; they are the only parts that make network requests, and only after they have been switched on. An experimental `--shell-test` mode runs Lightbar without Explorer, including its own toast display. The measurements below are upstream's (x64) and have not been repeated for this fork yet.
 
 A lightweight replacement for the Windows 11 taskbar and Start menu, written in Rust.
 Plain Win32 + GDI, no UI framework, a single ~650 KB executable using about 7 MB of RAM.
@@ -29,6 +29,7 @@ Honest answer, based on what was measured and built – including where it is *n
 - **Presentation mode** hides your name, files and history with one click – handy for streaming. Windows has nothing like it.
 
 **3. Features Windows doesn't have**
+- Claude / Codex usage right in the taskbar
 - Task Manager button with a live memory meter
 - Mouse wheel over the speaker icon changes the volume; over an app it cycles through its windows
 - ISO week numbers in the calendar
@@ -57,10 +58,11 @@ Honest answer, based on what was measured and built – including where it is *n
 - **Calendar flyout** with ISO week numbers
 - **Task Manager button** with a live memory meter
 - Subtle animations (popups, button indicators)
-- **Presentation mode** for streaming or screen sharing – hides your name, recent files and file search results
+- **Claude / Codex usage** (5-hour and weekly limits) – optional, off by default, see notes
+- **Presentation mode** hides your name, files and history with one click – handy for streaming. Windows has nothing like it.
 - **Follows your Windows settings** – taskbar alignment (left or centred, also where the Start menu opens) and "Show my taskbar on all displays"
 - **Multiple monitors** – taskbars on other displays show Start, apps and the clock, like Windows; choose per display which ones get a taskbar and whether new displays get one (right-click → Bildschirme); flyouts open on the display you clicked; full-screen apps hide only the taskbar on their display
-- **Small and portrait screens** – when space runs out, tray icons move into the overflow, buttons get narrower, and remaining apps go behind a "…" button instead of overlapping
+- **Small and portrait screens** – when space runs out, tray icons move into the overflow, the usage display hides, buttons get narrower, and remaining apps go behind a "…" button instead of overlapping
 - **Size and clock style** – right-click → Größe: small, normal, large or extra large (Automatic follows Windows' "small taskbar buttons"); right-click → Uhr or right-click the clock: time and date, time only, with weekday, or without year, seconds, font (Segoe UI Variable, Segoe UI, Bahnschrift, Cascadia Mono, Consolas – only installed ones are offered) and bold time
 - Hides the Windows taskbar while running and restores it on exit; maximised windows and full-screen apps are handled
 - **Watchdog** – a small companion process restarts Lightbar if it crashes or stops responding, and brings back the Windows taskbar if that keeps failing, so you are never left without a taskbar
@@ -106,6 +108,7 @@ target\release\lightbar.exe --install
 |---|---|
 | `lightbar.exe --uninstall` | stop, remove autostart (task and Run key), restore the Windows taskbar |
 | `lightbar.exe --restore` | only restore the Windows taskbar (e.g. after a crash) |
+| `lightbar.exe --usage-test` | query usage once, write the result to `%APPDATA%\Lightbar\usage-test.txt` |
 | `lightbar.exe --shell-test` | experimental: run Lightbar as the only shell for this session (Explorer is stopped, no registry change); exiting Lightbar starts Explorer again. Emergency: Ctrl+Shift+Esc → Run new task → `explorer.exe` |
 | `lightbar.exe --search-test <term>` | run an index search, write the result to `%APPDATA%\Lightbar\search-test.txt` |
 
@@ -114,6 +117,8 @@ Settings (right-click the taskbar) are stored in `%APPDATA%\Lightbar\settings.tx
 ## Notes
 
 - **Antivirus / SmartScreen:** the executable is not code-signed and installs a low-level keyboard hook to take over the Windows key. Some antivirus products flag that pattern. The source is all here.
+- **Usage display:** reads the local logins of Claude Code (`~/.claude/.credentials.json`) and Codex (`~/.codex/auth.json`) and calls their *undocumented* usage endpoints. Tokens are never stored, logged or sent anywhere else. These endpoints may change at any time, and using them may not be covered by the providers' terms – which is why the feature is off by default.
+- **Proxy:** the usage requests use `HTTPS_PROXY` / `https_proxy` if set (respecting `NO_PROXY`; credentials in the URL like `http://user:pass@proxy:3128` are supported), otherwise the WinHTTP proxy (`netsh winhttp set proxy`), otherwise Windows' proxy settings (including PAC/WPAD).
 - Explorer keeps running (desktop, file windows); only its taskbar is hidden.
 - **Started from a packaged app** (e.g. the terminal of an MSIX app such as the Claude desktop app): Windows would redirect Lightbar's settings, log and registry writes into that app's private container. Lightbar detects this and relaunches itself outside the container. Writing the Run key from there still lands in the container, so in that case only the scheduled task provides autostart.
 

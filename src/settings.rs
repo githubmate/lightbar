@@ -144,6 +144,10 @@ impl BarFont {
 pub struct Settings {
     pub mono_tray: bool,
     pub clock_seconds: bool,
+    pub show_usage: bool,
+    /// Je Dienst abschaltbar (z. B. Claude dauerhaft gedrosselt, Codex weiter zeigen).
+    pub usage_claude: bool,
+    pub usage_codex: bool,
     pub start_logo: StartLogo,
     /// Präsentationsmodus (Streamen, Bildschirm teilen): keine persönlichen
     /// Daten – Name, zuletzt verwendete Dateien, Dateitreffer.
@@ -173,7 +177,9 @@ pub struct Settings {
     pub clock_bold: bool,
 }
 
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false };
+// Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
+// offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -184,8 +190,7 @@ static EXTRA: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static LOAD_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Schlüssel, die diese Version kennt (auch frühere, die beim Speichern entfallen:
-/// `windows_logo` bis 0.2.2; `glow` und die Usage-Schalter der entfernten
-/// Funktionen Leuchtrand und Claude/Codex-Usage).
+/// `windows_logo` bis 0.2.2; `glow` des entfernten Leuchtrands).
 const KNOWN: &[&str] = &[
     "glow",
     "mono_tray",
@@ -224,6 +229,9 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
         match k {
             "mono_tray" => s.mono_tray = on,
             "clock_seconds" => s.clock_seconds = on,
+            "show_usage" => s.show_usage = on,
+            "usage_claude" => s.usage_claude = on,
+            "usage_codex" => s.usage_codex = on,
             "start_logo" => s.start_logo = StartLogo::parse(v).unwrap_or(s.start_logo),
             // Frühere Ja/Nein-Einstellung (bis 0.2.2).
             "windows_logo" if on => s.start_logo = StartLogo::Windows,
@@ -253,9 +261,12 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
+        b(s.show_usage),
+        b(s.usage_claude),
+        b(s.usage_codex),
         s.start_logo.key(),
         b(s.presentation),
         b(s.start_avatar),

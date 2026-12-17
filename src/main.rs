@@ -34,6 +34,7 @@ mod toasts;
 mod tooltip;
 mod tray;
 mod uia;
+mod usage;
 mod util;
 mod watchdog;
 
@@ -174,6 +175,10 @@ fn main() {
             let mut pid = 0u32;
             GetWindowThreadProcessId(h, &mut pid);
             util::log(&format!("FindWindow(Shell_TrayWnd) = {h:?}, Prozess {pid} (Lightbar: {})", pid != 0 && std::process::id() != pid && h == FindWindowW(util::w16("Shell_TrayWnd").as_ptr(), null())));
+            return;
+        }
+        if std::env::args().nth(1).as_deref() == Some("--usage-test") {
+            usage::self_test();
             return;
         }
         // Wächter für eine laufende Instanz (siehe `watchdog`).
