@@ -98,15 +98,70 @@ unsafe fn display(item: &IShellItem, kind: SIGDN) -> Option<String> {
     s.filter(|s| !s.is_empty())
 }
 
-/// App aus dem Katalog starten. Direkt über das Shell-Element (im eigenen
-/// Prozess), nicht über `explorer.exe shell:AppsFolder\…`: Ohne laufende
-/// Explorer-Shell meldet das "Klasse nicht registriert".
+/// App aus dem Katalog starten, ohne explorer.exe (ohne laufende
+/// Explorer-Shell meldet `explorer.exe shell:AppsFolder\…` und auch das
+/// Standardverb des Shell-Elements "Klasse nicht registriert"):
+/// - Store-Apps (`Familie!App`) über den Aktivierungsdienst,
+/// - Desktop-Apps über das Ziel ihrer Verknüpfung (mit deren Argumenten) oder
+///   ihren Pfad (`{Known-Folder-GUID}\pfad\app.exe`),
+/// - erst danach die alten Wege als Rückfallebene.
 pub fn launch(id: &str) {
     unsafe {
+        if id.contains('!') && activate(id) {
+            return;
+        }
+        if let Some((path, args)) = desktop_target(id) {
+            if crate::util::shell_exec("open", &path, &args) {
+                return;
+            }
+        }
+        crate::util::log("App-Start: kein direkter Weg, über die Shell");
         if !crate::util::open_parsing(&format!("shell:AppsFolder\\{id}"), "open") {
             shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL)
         }
     }
+}
+
+/// Store-App über IApplicationActivationManager starten.
+unsafe fn activate(aumid: &str) -> bool {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
+    let r = CoCreateInstance::<_, IApplicationActivationManager>(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
+        .and_then(|m| m.ActivateApplication(&HSTRING::from(aumid), &HSTRING::new(), AO_NONE));
+    if let Err(e) = &r {
+        crate::util::log(&format!("App-Start über Aktivierung fehlgeschlagen (0x{:08X})", e.code().0));
+    }
+    r.is_ok()
+}
+
+/// (Programm, Argumente) einer Desktop-App aus dem Katalog.
+unsafe fn desktop_target(id: &str) -> Option<(String, String)> {
+    use windows::Win32::Storage::EnhancedStorage::PKEY_Link_Arguments;
+    let item: Option<IShellItem2> = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None::<&IBindCtx>).ok();
+    let prop = |key| -> Option<String> {
+        let p = item.as_ref()?.GetString(key).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s.filter(|s| !s.is_empty())
+    };
+    if let Some(target) = prop(&PKEY_Link_TargetParsingPath) {
+        if std::path::Path::new(&target).exists() {
+            return Some((target, prop(&PKEY_Link_Arguments).unwrap_or_default()));
+        }
+    }
+    known_folder_path(id).filter(|p| std::path::Path::new(p).exists()).map(|p| (p, String::new()))
+}
+
+/// `{GUID}\rest` → Pfad des bekannten Ordners + rest; ein Pfad bleibt, wie er ist.
+unsafe fn known_folder_path(id: &str) -> Option<String> {
+    if id.contains(":\\") {
+        return Some(id.to_string());
+    }
+    let (guid, rest) = id.strip_prefix('{')?.split_once('}')?;
+    let guid = windows::core::GUID::try_from(guid).ok()?;
+    let p = SHGetKnownFolderPath(&guid, KNOWN_FOLDER_FLAG(0), None).ok()?;
+    let base = p.to_string().ok();
+    CoTaskMemFree(Some(p.0 as _));
+    Some(format!("{}{rest}", base?))
 }
 
 /// exe hinter einer Desktop-App (für Anheften, Admin-Start, Speicherort).
