@@ -27,6 +27,8 @@ pub const ARG: &str = "--shell-test";
 pub const ENV: &str = "LIGHTBAR_SHELL_TEST";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Ein Beenden von Explorer läuft gerade (zwischen `enter` und `on_stopped`).
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Explorers "Explorer beenden" (WM_USER + 436 an Shell_TrayWnd).
 const WM_EXIT_EXPLORER: u32 = 0x5B4;
@@ -169,7 +171,9 @@ pub unsafe fn explorer_returned(ours: HWND) -> bool {
         return false;
     }
     let ex = explorer_tray(ours);
-    if ex.is_null() {
+    // Schon dabei (z. B. beim Start: Explorer meldet seine Leiste, während
+    // Lightbar ihn gerade beendet) – kein zweites Beenden.
+    if ex.is_null() || STOPPING.load(Ordering::Relaxed) {
         return true;
     }
     let mut pid = 0u32;
@@ -217,6 +221,7 @@ pub unsafe fn enter(ours: HWND) -> bool {
         return false;
     }
     log("Shell-Test: Explorer wird beendet …");
+    STOPPING.store(true, Ordering::Relaxed);
     let (proc, bar) = (proc as isize, ours as isize);
     std::thread::spawn(move || unsafe {
         let t = std::time::Instant::now();
@@ -239,6 +244,7 @@ pub unsafe fn enter(ours: HWND) -> bool {
 /// Aus der Leiste, wenn `WM_BAR_SHELL_STOPPED` kommt. `false`: Explorer läuft
 /// noch – der Aufrufer übernimmt dann wie gewohnt (verstecken).
 pub unsafe fn on_stopped(ours: HWND, done: bool) -> bool {
+    STOPPING.store(false, Ordering::Relaxed);
     if !done && !explorer_tray(ours).is_null() {
         log("Shell-Test: Explorer endet nicht – Lightbar läuft neben Explorer weiter");
         ACTIVE.store(false, Ordering::Relaxed);
