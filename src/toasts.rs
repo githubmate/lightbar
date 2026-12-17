@@ -52,6 +52,8 @@ pub struct Toast {
     pub uri: Option<String>,
     /// `launch`-Argumente für die Aktivierung der App beim Klick.
     pub launch: String,
+    /// Eingang (FILETIME, UTC), 0 = unbekannt.
+    pub arrived: i64,
 }
 
 static HWND_POP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -147,7 +149,7 @@ unsafe fn open_db() -> Option<Db> {
     Some(db)
 }
 
-const SELECT: &str = "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
+const SELECT: &str = "SELECT n.Id, h.PrimaryId, n.Payload, n.ArrivalTime FROM Notification n \
     JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND n.Id > ?1";
 
 /// Toasts mit Id > `after`: (höchste Id, Toasts in Eingangsreihenfolge).
@@ -170,7 +172,8 @@ unsafe fn query(db: &Db, after: i64, newest: usize) -> (i64, Vec<Toast>) {
     while (sql.step)(stmt) == SQLITE_ROW {
         max = max.max((sql.col_int64)(stmt, 0));
         let aumid = col(1);
-        if let Some(t) = parse(&aumid, &col(2)) {
+        if let Some(mut t) = parse(&aumid, &col(2)) {
+            t.arrived = (sql.col_int64)(stmt, 3);
             out.push(t);
         }
     }
@@ -248,7 +251,7 @@ pub fn parse(aumid: &str, xml: &str) -> Option<Toast> {
     let uri = (attr(xml, "toast", "activationType").as_deref() == Some("protocol")).then(|| attr(xml, "toast", "launch")).flatten();
     let title = texts.remove(0);
     let launch = attr(xml, "toast", "launch").unwrap_or_default();
-    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri, launch })
+    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri, launch, arrived: 0 })
 }
 
 // ------------------------------------------------------------ Beobachter
@@ -558,6 +561,26 @@ unsafe fn process_aumid(h: HWND) -> Option<String> {
     (rc == 0 && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
 }
 
+/// Eingangszeit für die Anzeige: heute "HH:MM", sonst "TT.MM. HH:MM".
+unsafe fn time_label(arrived: i64) -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    if arrived <= 0 {
+        return String::new();
+    }
+    let ft = FILETIME { dwLowDateTime: arrived as u32, dwHighDateTime: (arrived >> 32) as u32 };
+    let (mut utc, mut local, mut now): (SYSTEMTIME, SYSTEMTIME, SYSTEMTIME) = (std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed());
+    if FileTimeToSystemTime(&ft, &mut utc) == 0 || SystemTimeToTzSpecificLocalTime(null(), &utc, &mut local) == 0 {
+        return String::new();
+    }
+    GetLocalTime(&mut now);
+    if (local.wYear, local.wMonth, local.wDay) == (now.wYear, now.wMonth, now.wDay) {
+        format!("{:02}:{:02}", local.wHour, local.wMinute)
+    } else {
+        format!("{:02}.{:02}. {:02}:{:02}", local.wDay, local.wMonth, local.wHour, local.wMinute)
+    }
+}
+
 /// Die Toasts, die gerade gezeichnet werden (Liste: neueste zuerst).
 fn visible(u: &Ui) -> Vec<Toast> {
     if u.list {
@@ -581,7 +604,10 @@ unsafe fn paint(hwnd: HWND) {
             let top = px(dpi, 4) + px(dpi, ROW_H) * i as i32;
             let (l, r) = (px(dpi, 16), w - px(dpi, 16));
             let line = |y: i32, hgt: i32| RECT { left: l, top: top + px(dpi, y), right: r, bottom: top + px(dpi, y + hgt) };
-            text(dc, &t.app, &line(8, 16), small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            let when = time_label(t.arrived);
+            let when_w = if when.is_empty() { 0 } else { text_width(dc, &when, small) + px(dpi, 8) };
+            text(dc, &t.app, &RECT { right: r - when_w, ..line(8, 16) }, small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &when, &line(8, 16), small, DIM, DT_RIGHT | DT_SINGLELINE);
             text(dc, &t.title, &line(25, 20), bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
             text(dc, &t.body, &line(45, 30), body, SUBTEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
             if i + 1 < items.len() {
