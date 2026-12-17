@@ -247,6 +247,47 @@ pub unsafe fn move_active(delta: isize) {
     switch_to(to as usize);
 }
 
+/// Alle Fenster aller Desktops mit ihrem Desktop (aktueller zuerst).
+pub unsafe fn all_windows() -> Vec<(HWND, usize)> {
+    let cur = current();
+    let mut v: Vec<(HWND, usize)> = visible_windows().into_iter().map(|h| (h, cur)).collect();
+    if let Ok(s) = STATE.lock() {
+        v.extend(s.hidden.iter().filter(|e| same_window(e.hwnd, e.pid)).map(|e| (e.hwnd as HWND, e.desk)));
+    }
+    v
+}
+
+/// Mindestens `n` Desktops (für Arbeitsbereich-Rezepte), ohne zu wechseln.
+pub fn ensure_count(n: usize) {
+    if let Ok(mut s) = STATE.lock() {
+        s.count = s.count.max(n.min(MAX));
+    }
+}
+
+/// Fenster auf Desktop `desk` legen – egal, ob es sichtbar ist oder schon
+/// auf einem anderen versteckt.
+pub unsafe fn assign(h: HWND, desk: usize) {
+    let Ok(mut s) = STATE.lock() else { return };
+    if desk >= s.count || IsWindow(h) == 0 {
+        return;
+    }
+    let cur = s.current;
+    if let Some(i) = s.hidden.iter().position(|e| e.hwnd == h as isize) {
+        if desk == cur {
+            s.hidden.remove(i);
+            ShowWindowAsync(h, SW_SHOWNA);
+        } else {
+            s.hidden[i].desk = desk;
+        }
+    } else if desk != cur {
+        ShowWindowAsync(h, SW_HIDE);
+        s.hidden.insert(0, Entry { hwnd: h as isize, pid: pid_of(h), desk });
+    } else {
+        return;
+    }
+    save(&s.hidden);
+}
+
 /// Anzahl Fenster je Desktop (für die Aufgabenansicht).
 pub unsafe fn windows_per_desktop() -> Vec<usize> {
     let Ok(s) = STATE.lock() else { return vec![] };

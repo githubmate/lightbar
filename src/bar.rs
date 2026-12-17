@@ -94,6 +94,9 @@ const TIMER_NET: usize = 14;
 const NET_DEBOUNCE_MS: u32 = 400;
 /// Audiogeräte-Meldungen (Bluetooth verbindet: mehrere hintereinander) bündeln.
 const TIMER_AUDIO: usize = 15;
+/// Nach dem Standby: Fensterpositionen prüfen (siehe `workspace`).
+const TIMER_WAKE_1: usize = 16;
+const TIMER_WAKE_2: usize = 17;
 const AUDIO_DEBOUNCE_MS: u32 = 300;
 
 
@@ -1133,7 +1136,7 @@ pub(crate) unsafe fn exe_of(h: HWND) -> Option<String> {
 
 /// exe (kleingeschrieben) und Paket-AUMID des Prozesses hinter einem Fenster –
 /// mit einem einzigen OpenProcess.
-unsafe fn process_info(h: HWND) -> (Option<String>, Option<String>) {
+pub(crate) unsafe fn process_info(h: HWND) -> (Option<String>, Option<String>) {
     use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
@@ -1777,9 +1780,22 @@ unsafe fn set_language(l: crate::i18n::LangSetting) {
 
 /// Menü-IDs der Bildschirm-Auswahl (eine pro Bildschirm).
 const MONITOR_IDS: usize = 50;
+/// Menü-IDs der gespeicherten Arbeitsbereiche (höchstens 20).
+const WORKSPACE_IDS: usize = 200;
+
+fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
+    let mut v: Vec<Item> = names.iter().enumerate().map(|(i, n)| Item::Cmd(WORKSPACE_IDS + i, n.as_str())).collect();
+    if !v.is_empty() {
+        v.push(Item::Sep);
+    }
+    v.push(Item::Cmd(31, t!("Aktuelle Anordnung speichern", "Save current layout")));
+    v.push(Item::Cmd(32, t!("Ordner öffnen", "Open folder")));
+    v
+}
 
 unsafe fn bar_menu(hwnd: HWND) {
     manual_edits();
+    let workspaces = crate::workspace::list();
     use crate::i18n::LangSetting;
     use crate::settings::StartLogo;
     let s = crate::settings::get();
@@ -1820,6 +1836,7 @@ unsafe fn bar_menu(hwnd: HWND) {
             Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
             Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
             Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
+            Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
             Item::Sub(t!("Bildschirme", "Displays"), screens),
             Item::Sub(
                 t!("Sprache", "Language"),
@@ -1875,6 +1892,11 @@ unsafe fn bar_menu(hwnd: HWND) {
         5 => crate::settings::update(|s| s.mono_tray = !s.mono_tray),
         18 => crate::settings::update(|s| s.presentation = !s.presentation),
         30 => crate::shortcuts::edit(),
+        31 => {
+            crate::workspace::save_current();
+        }
+        32 => crate::workspace::open_folder(),
+        n if (WORKSPACE_IDS..WORKSPACE_IDS + workspaces.len()).contains(&n) => crate::workspace::restore(workspaces[n - WORKSPACE_IDS].clone()),
         25 => set_language(LangSetting::Auto),
         26 => set_language(LangSetting::De),
         27 => set_language(LangSetting::En),
@@ -5257,6 +5279,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             SetTimer(hwnd, TIMER_AUDIO, AUDIO_DEBOUNCE_MS, None);
             0
         }
+        WM_TIMER if wp == TIMER_WAKE_1 || wp == TIMER_WAKE_2 => {
+            KillTimer(hwnd, wp);
+            crate::workspace::after_resume();
+            0
+        }
         WM_TIMER if wp == TIMER_AUDIO => {
             KillTimer(hwnd, TIMER_AUDIO);
             update_status(hwnd);
@@ -5271,6 +5298,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Nach dem Standby kann Windows den Tastaturhook still entfernt haben.
                 if hwnd == self::hwnd() && matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
                     crate::keyhook::reinstall();
+                    // Fensterpositionen nach dem Standby: einmal, wenn die
+                    // Bildschirme meist wieder da sind, und später noch einmal.
+                    SetTimer(hwnd, TIMER_WAKE_1, 4_000, None);
+                    SetTimer(hwnd, TIMER_WAKE_2, 15_000, None);
+                }
+                if hwnd == self::hwnd() && wp as u32 == PBT_APMSUSPEND {
+                    crate::workspace::on_suspend();
                 }
                 return 1;
             }

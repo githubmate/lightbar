@@ -76,7 +76,7 @@ unsafe fn expand(s: &str) -> String {
 }
 
 /// Befehlszeile starten (wie Explorer: ohne Shell, mit eigenem Prozess).
-unsafe fn run_command(cmd: &str) -> bool {
+pub(crate) unsafe fn run_command(cmd: &str) -> bool {
     let mut line = w16(&expand(cmd));
     let mut si: STARTUPINFOW = std::mem::zeroed();
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;

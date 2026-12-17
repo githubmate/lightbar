@@ -43,6 +43,7 @@ mod util;
 mod vdesk;
 mod watchdog;
 mod winops;
+mod workspace;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
