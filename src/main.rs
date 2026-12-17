@@ -30,6 +30,7 @@ mod shellmode;
 mod start;
 mod taskband;
 mod status;
+mod toasts;
 mod tooltip;
 mod tray;
 mod uia;
@@ -245,6 +246,7 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        toasts::stop();
         // Tray-Icons zurück an Explorer.
         tray::announce();
         // Shell-Test: Explorer wieder als Shell starten.

@@ -1,0 +1,556 @@
+//! Eigene Toasts im Shell-Modus (ohne Explorer).
+//!
+//! Windows nimmt Toasts auch ohne Explorer an und legt sie in der
+//! Benachrichtigungs-Datenbank des Benutzers ab
+//! (`%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`), zeichnet
+//! sie aber nicht: Das tut ShellExperienceHost, und den startet nur Explorer.
+//! Hier wird die Datenbank nur gelesen (über Windows' eigenes
+//! `winsqlite3.dll`, zur Laufzeit geladen – keine zusätzliche Abhängigkeit),
+//! sobald sich der Ordner ändert (Änderungsbenachrichtigung, kein Takt).
+//!
+//! Anzeige: ein kleines Popup unten rechts (6 s, Klick öffnet, Rechtsklick
+//! schließt) und mit Win+N eine Liste der letzten Toasts. Bilder, Knöpfe und
+//! Eingabefelder der Toasts werden nicht gezeigt.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::ffi::c_void;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::Mutex;
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::util::*;
+
+/// Neue Toasts liegen in `INBOX` (vom Beobachter-Thread an das Fenster).
+const WM_TOAST_NEW: u32 = WM_APP + 1;
+const TIMER_HIDE: usize = 1;
+const SHOW_MS: u32 = 6000;
+/// Höchstens so viele Toasts in der Liste (Win+N) und in der Warteschlange.
+const HISTORY: usize = 20;
+const QUEUE: usize = 5;
+const LIST_ROWS: usize = 8;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Toast {
+    pub aumid: String,
+    pub title: String,
+    pub body: String,
+    /// Protokoll-Aktivierung (`activationType="protocol"`): URI zum Öffnen.
+    pub uri: Option<String>,
+}
+
+static HWND_POP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static INBOX: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// Beendet den Beobachter (manuelles Ereignis, beim Ende von Lightbar gesetzt).
+static STOP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+
+// ------------------------------------------------------------ Datenbank
+
+type Open = unsafe extern "system" fn(*const u8, *mut *mut c_void, i32, *const u8) -> i32;
+type Prepare = unsafe extern "system" fn(*mut c_void, *const u8, i32, *mut *mut c_void, *mut *const u8) -> i32;
+type Stmt = unsafe extern "system" fn(*mut c_void) -> i32;
+type BindInt64 = unsafe extern "system" fn(*mut c_void, i32, i64) -> i32;
+type ColInt64 = unsafe extern "system" fn(*mut c_void, i32) -> i64;
+type ColPtr = unsafe extern "system" fn(*mut c_void, i32) -> *const c_void;
+type ColInt = unsafe extern "system" fn(*mut c_void, i32) -> i32;
+type BusyTimeout = unsafe extern "system" fn(*mut c_void, i32) -> i32;
+
+struct Sqlite {
+    open: Open,
+    prepare: Prepare,
+    bind_int64: BindInt64,
+    step: Stmt,
+    col_int64: ColInt64,
+    col_blob: ColPtr,
+    col_bytes: ColInt,
+    finalize: Stmt,
+    close: Stmt,
+    busy_timeout: BusyTimeout,
+}
+
+const SQLITE_OPEN_READONLY: i32 = 1;
+const SQLITE_ROW: i32 = 100;
+
+unsafe fn sqlite() -> Option<&'static Sqlite> {
+    use std::sync::OnceLock;
+    static LIB: OnceLock<Option<Sqlite>> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let lib = LoadLibraryW(w16("winsqlite3.dll").as_ptr());
+        if lib.is_null() {
+            log("Toasts: winsqlite3.dll nicht ladbar");
+            return None;
+        }
+        macro_rules! f {
+            ($name:literal, $t:ty) => {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, $t>(GetProcAddress(lib, concat!($name, "\0").as_ptr())?)
+            };
+        }
+        Some(Sqlite {
+            open: f!("sqlite3_open_v2", Open),
+            prepare: f!("sqlite3_prepare_v2", Prepare),
+            bind_int64: f!("sqlite3_bind_int64", BindInt64),
+            step: f!("sqlite3_step", Stmt),
+            col_int64: f!("sqlite3_column_int64", ColInt64),
+            col_blob: f!("sqlite3_column_blob", ColPtr),
+            col_bytes: f!("sqlite3_column_bytes", ColInt),
+            finalize: f!("sqlite3_finalize", Stmt),
+            close: f!("sqlite3_close", Stmt),
+            busy_timeout: f!("sqlite3_busy_timeout", BusyTimeout),
+        })
+    })
+    .as_ref()
+}
+
+fn db_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var("LOCALAPPDATA").ok()?).join("Microsoft").join("Windows").join("Notifications"))
+}
+
+/// Datenbank-Verbindung, nur lesend; schließt sich selbst.
+struct Db(&'static Sqlite, *mut c_void);
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        unsafe { (self.0.close)(self.1) };
+    }
+}
+
+unsafe fn open_db() -> Option<Db> {
+    let sql = sqlite()?;
+    let path = db_dir()?.join("wpndatabase.db");
+    let mut p = path.to_string_lossy().into_owned().into_bytes();
+    p.push(0);
+    let mut h = null_mut();
+    let rc = (sql.open)(p.as_ptr(), &mut h, SQLITE_OPEN_READONLY, null());
+    let db = Db(sql, h);
+    if rc != 0 || h.is_null() {
+        log(&format!("Toasts: Datenbank nicht lesbar (SQLite-Fehler {rc})"));
+        return None;
+    }
+    (sql.busy_timeout)(h, 500);
+    Some(db)
+}
+
+const SELECT: &str = "SELECT n.Id, h.PrimaryId, n.Payload FROM Notification n \
+    JOIN NotificationHandler h ON h.RecordId = n.HandlerId WHERE n.Type = 'toast' AND n.Id > ?1";
+
+/// Toasts mit Id > `after`: (höchste Id, Toasts in Eingangsreihenfolge).
+/// `newest` > 0: nur die letzten so vielen.
+unsafe fn query(db: &Db, after: i64, newest: usize) -> (i64, Vec<Toast>) {
+    let sql = db.0;
+    let text = if newest > 0 { format!("{SELECT} ORDER BY n.Id DESC LIMIT {newest}\0") } else { format!("{SELECT} ORDER BY n.Id LIMIT 50\0") };
+    let mut stmt = null_mut();
+    if (sql.prepare)(db.1, text.as_ptr(), -1, &mut stmt, null_mut()) != 0 || stmt.is_null() {
+        log("Toasts: Abfrage nicht vorbereitet (Datenbank-Aufbau anders als erwartet?)");
+        return (after, Vec::new());
+    }
+    (sql.bind_int64)(stmt, 1, after);
+    let (mut max, mut out) = (after, Vec::new());
+    let col = |i: i32| {
+        let p = (sql.col_blob)(stmt, i) as *const u8;
+        let n = (sql.col_bytes)(stmt, i).max(0) as usize;
+        if p.is_null() { String::new() } else { String::from_utf8_lossy(std::slice::from_raw_parts(p, n)).into_owned() }
+    };
+    while (sql.step)(stmt) == SQLITE_ROW {
+        max = max.max((sql.col_int64)(stmt, 0));
+        let aumid = col(1);
+        if let Some(t) = parse(&aumid, &col(2)) {
+            out.push(t);
+        }
+    }
+    (sql.finalize)(stmt);
+    if newest > 0 {
+        out.reverse();
+    }
+    (max, out)
+}
+
+unsafe fn max_id(db: &Db) -> i64 {
+    let sql = db.0;
+    let mut stmt = null_mut();
+    if (sql.prepare)(db.1, c"SELECT IFNULL(MAX(Id), 0) FROM Notification".as_ptr() as _, -1, &mut stmt, null_mut()) != 0 || stmt.is_null() {
+        return 0;
+    }
+    let id = if (sql.step)(stmt) == SQLITE_ROW { (sql.col_int64)(stmt, 0) } else { 0 };
+    (sql.finalize)(stmt);
+    id
+}
+
+// ------------------------------------------------------------ Inhalt
+
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// Wert eines Attributs im ersten Tag `<tag …>`.
+fn attr(xml: &str, tag: &str, name: &str) -> Option<String> {
+    let start = xml.find(&format!("<{tag}"))?;
+    let head = &xml[start..start + xml[start..].find('>')?];
+    for q in ['"', '\''] {
+        if let Some(i) = head.find(&format!(" {name}={q}")) {
+            let v = &head[i + name.len() + 3..];
+            return Some(unescape(&v[..v.find(q)?]));
+        }
+    }
+    None
+}
+
+/// Toast-XML → Toast (erste `<text>` = Titel, die weiteren = Text). Rein, testbar.
+pub fn parse(aumid: &str, xml: &str) -> Option<Toast> {
+    let mut texts = Vec::new();
+    let mut rest = xml;
+    while let Some(i) = rest.find("<text") {
+        rest = &rest[i + 5..];
+        let Some(gt) = rest.find('>') else { break };
+        if rest[..gt].ends_with('/') || !(rest.starts_with('>') || rest.starts_with(' ')) {
+            rest = &rest[gt + 1..];
+            continue;
+        }
+        rest = &rest[gt + 1..];
+        let Some(end) = rest.find("</text>") else { break };
+        let t = unescape(rest[..end].trim());
+        if !t.is_empty() {
+            texts.push(t);
+        }
+        rest = &rest[end..];
+    }
+    if texts.is_empty() {
+        return None;
+    }
+    let uri = (attr(xml, "toast", "activationType").as_deref() == Some("protocol")).then(|| attr(xml, "toast", "launch")).flatten();
+    let title = texts.remove(0);
+    Some(Toast { aumid: aumid.to_string(), title, body: texts.join("\n"), uri })
+}
+
+// ------------------------------------------------------------ Beobachter
+
+/// Im Shell-Modus aufrufen, wenn Explorer weg ist: Fenster anlegen und den
+/// Ordner der Datenbank beobachten. Mehrfacher Aufruf schadet nicht.
+pub unsafe fn start(inst: HINSTANCE) {
+    if !HWND_POP.load(Ordering::Relaxed).is_null() {
+        return;
+    }
+    let Some(dir) = db_dir() else { return };
+    let Some(db) = open_db() else { return };
+    let (last, recent) = (max_id(&db), query(&db, 0, HISTORY).1);
+    drop(db);
+    let hwnd = create(inst);
+    if hwnd.is_null() {
+        return;
+    }
+    UI.with(|u| u.borrow_mut().history = recent.into());
+    let stop = CreateEventW(null(), 1, 0, null());
+    let change = FindFirstChangeNotificationW(w16(&dir.to_string_lossy()).as_ptr(), 0, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+    if stop.is_null() || change == INVALID_HANDLE_VALUE {
+        log("Toasts: Ordner der Datenbank nicht beobachtbar");
+        if !stop.is_null() {
+            CloseHandle(stop);
+        }
+        return;
+    }
+    STOP.store(stop, Ordering::Relaxed);
+    log(&format!("Toasts: Lightbar zeigt Toasts selbst (letzte Id {last})"));
+    let (stop, change, hwnd) = (stop as isize, change as isize, hwnd as isize);
+    std::thread::spawn(move || unsafe {
+        let (stop, change) = (stop as HANDLE, change as HANDLE);
+        let mut last = last;
+        let handles = [stop, change];
+        while WaitForMultipleObjects(2, handles.as_ptr(), 0, INFINITE) == WAIT_OBJECT_0 + 1 {
+            // Ein Toast schreibt mehrmals: kurz sammeln (endet sofort bei STOP).
+            if WaitForSingleObject(stop, 200) == WAIT_OBJECT_0 {
+                break;
+            }
+            FindNextChangeNotification(change);
+            let Some(db) = open_db() else { continue };
+            let (max, new) = query(&db, last, 0);
+            last = max;
+            if !new.is_empty() {
+                if let Ok(mut inbox) = INBOX.lock() {
+                    inbox.extend(new);
+                }
+                PostMessageW(hwnd as HWND, WM_TOAST_NEW, 0, 0);
+            }
+        }
+        FindCloseChangeNotification(change);
+        CloseHandle(stop);
+    });
+}
+
+/// Beim Ende von Lightbar: Beobachter beenden.
+pub unsafe fn stop() {
+    let h = STOP.swap(null_mut(), Ordering::Relaxed);
+    if !h.is_null() {
+        SetEvent(h);
+    }
+}
+
+pub fn running() -> bool {
+    !HWND_POP.load(Ordering::Relaxed).is_null()
+}
+
+// ------------------------------------------------------------ Anzeige
+
+#[derive(Default)]
+struct Ui {
+    queue: VecDeque<Toast>,
+    shown: Option<Toast>,
+    history: VecDeque<Toast>,
+    /// Liste (Win+N) statt eines einzelnen Toasts.
+    list: bool,
+    dpi: u32,
+    fonts: [HFONT; 3],
+}
+
+thread_local! {
+    static UI: RefCell<Ui> = RefCell::new(Ui::default());
+}
+
+unsafe fn create(inst: HINSTANCE) -> HWND {
+    let class = w16("LightbarToast");
+    register_class(inst, &class, Some(wndproc), 0);
+    let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
+    if hwnd.is_null() {
+        log("Toasts: Fenster nicht anlegbar");
+        return hwnd;
+    }
+    let (round_pref, border): (u32, u32) = (2, BORDER);
+    DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
+    DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    HWND_POP.store(hwnd, Ordering::Relaxed);
+    hwnd
+}
+
+/// Schriften (App-Name, Titel, Text) für diese DPI.
+unsafe fn fonts(dpi: u32) -> [HFONT; 3] {
+    UI.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.dpi != dpi || u.fonts[0].is_null() {
+            for f in u.fonts {
+                if !f.is_null() {
+                    DeleteObject(f);
+                }
+            }
+            u.fonts = [make_font(dpi, 11, FW_NORMAL), make_font(dpi, 13, FW_SEMIBOLD), make_font(dpi, 12, FW_NORMAL)];
+            u.dpi = dpi;
+        }
+        u.fonts
+    })
+}
+
+const ROW_H: i32 = 76;
+const WIDTH: i32 = 364;
+
+/// Läuft im Vordergrund eine Vollbild-App? Dann kein Popup (Toast bleibt in der Liste).
+unsafe fn fullscreen() -> bool {
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == GetShellWindow() {
+        return false;
+    }
+    let mut r: RECT = std::mem::zeroed();
+    GetWindowRect(fg, &mut r);
+    let m = work_area_at(r.left + 1, r.top + 1);
+    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
+
+/// Fenster unten rechts im Arbeitsbereich für `rows` Zeilen platzieren und zeigen.
+unsafe fn place(hwnd: HWND, rows: usize, activate: bool) {
+    let dpi = GetDpiForWindow(crate::bar::hwnd()).max(96);
+    let mut work: RECT = std::mem::zeroed();
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut c_void, 0);
+    let (w, h) = (px(dpi, WIDTH), px(dpi, ROW_H) * rows.max(1) as i32 + px(dpi, 8));
+    let (x, y) = (work.right - w - px(dpi, 12), work.bottom - h - px(dpi, 12));
+    let flags = if activate { SWP_SHOWWINDOW } else { SWP_SHOWWINDOW | SWP_NOACTIVATE };
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, flags);
+    if activate {
+        SetForegroundWindow(hwnd);
+    }
+    InvalidateRect(hwnd, null(), 0);
+}
+
+/// Nächsten Toast aus der Warteschlange zeigen oder das Popup schließen.
+unsafe fn next(hwnd: HWND) {
+    let t = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.list {
+            return None;
+        }
+        u.shown = u.queue.pop_front();
+        u.shown.clone()
+    });
+    if t.is_some() {
+        place(hwnd, 1, false);
+        SetTimer(hwnd, TIMER_HIDE, SHOW_MS, None);
+    } else if UI.with(|u| !u.borrow().list) {
+        KillTimer(hwnd, TIMER_HIDE);
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Win+N: Liste der letzten Toasts zeigen oder schließen.
+pub unsafe fn toggle_list() {
+    let hwnd = HWND_POP.load(Ordering::Relaxed);
+    if hwnd.is_null() {
+        return;
+    }
+    let open = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.list = !u.list;
+        u.shown = None;
+        u.list
+    });
+    KillTimer(hwnd, TIMER_HIDE);
+    if open {
+        let rows = UI.with(|u| u.borrow().history.len()).clamp(1, LIST_ROWS);
+        place(hwnd, rows, true);
+    } else {
+        ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// Toast "öffnen": Protokoll-URI oder die App selbst.
+unsafe fn open(t: &Toast) {
+    match &t.uri {
+        Some(u) if !u.is_empty() => shell_open(u, "", SW_SHOWNORMAL),
+        _ if !t.aumid.is_empty() => crate::apps::launch(&t.aumid),
+        _ => {}
+    }
+}
+
+/// Die Toasts, die gerade gezeichnet werden (Liste: neueste zuerst).
+fn visible(u: &Ui) -> Vec<Toast> {
+    if u.list {
+        u.history.iter().rev().take(LIST_ROWS).cloned().collect()
+    } else {
+        u.shown.iter().cloned().collect()
+    }
+}
+
+unsafe fn paint(hwnd: HWND) {
+    let dpi = GetDpiForWindow(hwnd).max(96);
+    let [small, bold, body] = fonts(dpi);
+    let items = UI.with(|u| visible(&u.borrow()));
+    paint_buffered(hwnd, |dc, w, h| {
+        fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, PANEL);
+        if items.is_empty() {
+            let r = RECT { left: px(dpi, 16), top: px(dpi, 12), right: w - px(dpi, 16), bottom: h };
+            text(dc, t!("Keine Benachrichtigungen", "No notifications"), &r, body, SUBTEXT, DT_LEFT | DT_TOP | DT_SINGLELINE);
+        }
+        for (i, t) in items.iter().enumerate() {
+            let top = px(dpi, 4) + px(dpi, ROW_H) * i as i32;
+            let (l, r) = (px(dpi, 16), w - px(dpi, 16));
+            let line = |y: i32, hgt: i32| RECT { left: l, top: top + px(dpi, y), right: r, bottom: top + px(dpi, y + hgt) };
+            text(dc, &crate::apps::app_name(&t.aumid), &line(8, 16), small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &t.title, &line(25, 20), bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &t.body, &line(45, 30), body, SUBTEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+            if i + 1 < items.len() {
+                fill(dc, &RECT { left: l, top: top + px(dpi, ROW_H) - 1, right: r, bottom: top + px(dpi, ROW_H) }, BORDER);
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_TOAST_NEW => {
+            let new = INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
+            let quiet = fullscreen();
+            let idle = UI.with(|u| {
+                let mut u = u.borrow_mut();
+                for t in new {
+                    u.history.push_back(t.clone());
+                    if u.history.len() > HISTORY {
+                        u.history.pop_front();
+                    }
+                    if !quiet && u.queue.len() < QUEUE {
+                        u.queue.push_back(t);
+                    }
+                }
+                u.shown.is_none() && !u.list
+            });
+            if UI.with(|u| u.borrow().list) {
+                InvalidateRect(hwnd, null(), 0);
+            } else if idle {
+                next(hwnd);
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_HIDE => {
+            next(hwnd);
+            0
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let row = ((y - px(dpi, 4)).max(0) / px(dpi, ROW_H)) as usize;
+            let (hit, list) = UI.with(|u| {
+                let u = u.borrow();
+                (visible(&u).get(row).cloned(), u.list)
+            });
+            if list {
+                toggle_list();
+            } else {
+                UI.with(|u| u.borrow_mut().shown = None);
+                next(hwnd);
+            }
+            if let (WM_LBUTTONUP, Some(t)) = (msg, hit) {
+                open(&t);
+            }
+            0
+        }
+        WM_ACTIVATE if (wp & 0xFFFF) as u32 == WA_INACTIVE => {
+            if UI.with(|u| u.borrow().list) {
+                toggle_list();
+            }
+            0
+        }
+        WM_KEYDOWN if wp as u16 == windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE => {
+            if UI.with(|u| u.borrow().list) {
+                toggle_list();
+            }
+            0
+        }
+        WM_MOUSEACTIVATE if UI.with(|u| !u.borrow().list) => MA_NOACTIVATE as LRESULT,
+        WM_PAINT => {
+            paint(hwnd);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_title_body_and_protocol() {
+        let xml = r#"<toast activationType="protocol" launch="https://example.com/?a=1&amp;b=2"><visual><binding template="ToastGeneric"><text>Hi &amp; hello</text><text hint-maxLines="2">Line two</text><text/><image src="x"/></binding></visual></toast>"#;
+        let t = parse("App.Id", xml).unwrap();
+        assert_eq!(t.title, "Hi & hello");
+        assert_eq!(t.body, "Line two");
+        assert_eq!(t.uri.as_deref(), Some("https://example.com/?a=1&b=2"));
+    }
+
+    #[test]
+    fn foreground_launch_is_no_uri() {
+        let t = parse("A", r#"<toast launch="action=open"><visual><binding><text>T</text></binding></visual></toast>"#).unwrap();
+        assert_eq!(t.uri, None);
+        assert_eq!(t.body, "");
+    }
+
+    #[test]
+    fn no_text_is_no_toast() {
+        assert_eq!(parse("A", "<toast><visual><binding><image src='x'/></binding></visual></toast>"), None);
+        // <textbox> (Eingabefeld) ist kein Text.
+        assert_eq!(parse("A", "<toast><actions><input type='text'/></actions><visual><textbox>x</textbox></visual></toast>"), None);
+    }
+}

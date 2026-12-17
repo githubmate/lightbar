@@ -243,6 +243,8 @@ pub unsafe fn on_stopped(ours: HWND, done: bool) -> bool {
 }
 
 unsafe fn finish_enter() {
+    // Ohne Explorer zeichnet Windows keine Toasts: Lightbar übernimmt das.
+    crate::toasts::start(windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()));
     ensure_experience_host();
     crate::shell::announce_tray();
 }

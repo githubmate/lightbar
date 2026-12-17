@@ -462,3 +462,32 @@ mod tests {
         assert_eq!(exe_stem("C:/x/Code.exe"), "code");
     }
 }
+
+/// Anzeigename einer App (AUMID) für Toasts; ohne Katalog-Eintrag der
+/// letzte Teil der Kennung. Zwischengespeichert (höchstens 64 Einträge).
+pub fn app_name(aumid: &str) -> String {
+    use std::collections::HashMap;
+    thread_local! {
+        static NAMES: std::cell::RefCell<HashMap<String, String>> = std::cell::RefCell::new(HashMap::new());
+    }
+    if let Some(n) = NAMES.with(|m| m.borrow().get(aumid).cloned()) {
+        return n;
+    }
+    let found = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(format!("shell:AppsFolder\\{aumid}")), None::<&IBindCtx>)
+            .ok()
+            .and_then(|item| display(&item, SIGDN_NORMALDISPLAY))
+    };
+    let name = found.unwrap_or_else(|| {
+        let tail = aumid.rsplit(['!', '\\', '.']).next().unwrap_or(aumid);
+        if tail.is_empty() { aumid.to_string() } else { tail.to_string() }
+    });
+    NAMES.with(|m| {
+        let mut m = m.borrow_mut();
+        if m.len() >= 64 {
+            m.clear();
+        }
+        m.insert(aumid.to_string(), name.clone());
+    });
+    name
+}

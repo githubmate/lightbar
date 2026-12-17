@@ -4752,8 +4752,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_BAR_NOTIFICATIONS => {
-            let ok = shell_exec("open", "ms-actioncenter:", "");
-            crate::util::log(&format!("Shell-Test: Benachrichtigungscenter geöffnet: {ok}"));
+            if crate::toasts::running() {
+                crate::toasts::toggle_list();
+            } else {
+                let ok = shell_exec("open", "ms-actioncenter:", "");
+                crate::util::log(&format!("Shell-Test: Benachrichtigungscenter geöffnet: {ok}"));
+            }
             0
         }
         WM_BAR_QUICK => {
