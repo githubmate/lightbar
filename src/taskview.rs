@@ -348,6 +348,15 @@ pub unsafe fn osd(current: usize, count: usize) {
         SetTimer(view(), TIMER_REBUILD, 150, None);
         return;
     }
+    show_osd(tf!("Desktop {} von {}", "Desktop {} of {}", current + 1, count), false);
+}
+
+/// Kurzer Hinweis unten über der Leiste (Lautstärke), wie Windows' OSD.
+pub unsafe fn osd_text(text: String) {
+    show_osd(text, true);
+}
+
+unsafe fn show_osd(text: String, bottom: bool) {
     let o = HWND_OSD.load(Ordering::Relaxed);
     if o.is_null() {
         return;
@@ -355,14 +364,14 @@ pub unsafe fn osd(current: usize, count: usize) {
     let (work, dpi) = monitor_work();
     with(|s| {
         ensure_fonts(s, dpi);
-        s.osd_text = tf!("Desktop {} von {}", "Desktop {} of {}", current + 1, count);
+        s.osd_text = text;
     });
     let (w, h) = (px(dpi, OSD_W), px(dpi, OSD_H));
     let x = work.left + (work.right - work.left - w) / 2;
-    let y = work.top + (work.bottom - work.top - h) / 2;
+    let y = if bottom { work.bottom - h - px(dpi, 24) } else { work.top + (work.bottom - work.top - h) / 2 };
     SetWindowPos(o, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     InvalidateRect(o, null(), 0);
-    SetTimer(o, TIMER_OSD, 900, None);
+    SetTimer(o, TIMER_OSD, if bottom { 1500 } else { 900 }, None);
 }
 
 unsafe fn paint(hwnd: HWND) {

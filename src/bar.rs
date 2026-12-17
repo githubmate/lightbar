@@ -120,6 +120,8 @@ pub const WM_BAR_TASKVIEW: u32 = WM_APP + 62;
 pub const WM_BAR_VDESK: u32 = WM_APP + 63;
 /// Alt+Tab-Umschalter (wParam siehe `taskview::alt_tab`).
 pub const WM_BAR_ALTTAB: u32 = WM_APP + 64;
+/// Lautstärketaste im Shell-Modus: wParam 0 stumm, 1 leiser, 2 lauter.
+pub const WM_BAR_VOLUME: u32 = WM_APP + 65;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -5084,6 +5086,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_SNIP => {
             crate::winops::snip();
+            0
+        }
+        WM_BAR_VOLUME => {
+            let delta = match wp {
+                0 => 0,
+                1 => -2,
+                _ => 2,
+            };
+            if let Some((pct, muted)) = status::step_volume(delta) {
+                let text = if muted { t!("Ton aus", "Muted").to_string() } else { tf!("Lautstärke {} %", "Volume {} %", pct) };
+                crate::taskview::osd_text(text);
+            }
+            update_status(hwnd);
             0
         }
         WM_BAR_ALTTAB => {

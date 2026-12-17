@@ -191,6 +191,19 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         // Shell-Modus: Alt+Tab selbst bedienen (Windows' Ersatz ohne Explorer
         // zeigt nur Symbole in schwer nachvollziehbarer Reihenfolge).
+        // Shell-Modus: Lautstärketasten (auch Fn+F2/F3 der Hersteller) bediente
+        // sonst Explorer. Geschluckt, damit nichts doppelt verstellt.
+        if handle && crate::shellmode::active() && matches!(vk, VK_VOLUME_MUTE | VK_VOLUME_DOWN | VK_VOLUME_UP) {
+            if down {
+                let cmd = match vk {
+                    VK_VOLUME_MUTE => 0,
+                    VK_VOLUME_DOWN => 1,
+                    _ => 2,
+                };
+                PostMessageW(bar::hwnd(), bar::WM_BAR_VOLUME, cmd, 0);
+            }
+            return 1;
+        }
         if handle && crate::shellmode::active() {
             let alt_held = k.flags & LLKHF_ALTDOWN != 0;
             let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;

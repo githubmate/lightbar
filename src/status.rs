@@ -368,6 +368,31 @@ pub fn set_mic_mute(on: bool) {
     })
 }
 
+/// Lautstärketaste: 0 = stumm umschalten, sonst um `delta` (in Prozent)
+/// verstellen, auf ganze Prozent gerundet wie Windows. Zurück: neue
+/// Lautstärke in Prozent und ob stumm; None ohne Ausgabegerät.
+pub fn step_volume(delta: i32) -> Option<(u32, bool)> {
+    HANDLES.with(|cell| unsafe {
+        let ep = endpoint(&mut cell.borrow_mut())?;
+        let muted = ep.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+        let cur = (ep.GetMasterVolumeLevelScalar().unwrap_or(0.0) * 100.0).round() as i32;
+        if delta == 0 {
+            let _ = ep.SetMute(!muted, std::ptr::null());
+            return Some((cur.clamp(0, 100) as u32, !muted));
+        }
+        let new = (cur + delta).clamp(0, 100);
+        let _ = ep.SetMasterVolumeLevelScalar(new as f32 / 100.0, std::ptr::null());
+        // Wie Windows: Lauter hebt die Stummschaltung auf.
+        let muted = if delta > 0 && muted {
+            let _ = ep.SetMute(false, std::ptr::null());
+            false
+        } else {
+            muted
+        };
+        Some((new as u32, muted))
+    })
+}
+
 pub fn toggle_mute() {
     HANDLES.with(|cell| unsafe {
         if let Some(ep) = endpoint(&mut cell.borrow_mut()) {
