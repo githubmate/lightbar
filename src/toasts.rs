@@ -445,7 +445,8 @@ unsafe fn next(hwnd: HWND) {
         u.shown = u.queue.pop_front();
         u.shown.clone()
     });
-    if t.is_some() {
+    if let Some(t) = &t {
+        log(&format!("Toasts: Popup für {}", t.app));
         place(hwnd, 1, false);
         SetTimer(hwnd, TIMER_HIDE, SHOW_MS, None);
     } else if UI.with(|u| !u.borrow().list) {
@@ -486,6 +487,20 @@ unsafe fn open(t: &Toast) {
     if t.aumid.is_empty() {
         return;
     }
+    // Store-Apps lassen sich ohne Explorer nicht aktivieren: Läuft die App,
+    // wenigstens ihr Fenster nach vorn holen (hier, auf dem UI-Thread, der
+    // nach dem Klick ins Popup in den Vordergrund darf).
+    if t.aumid.contains('!') && crate::shellmode::active() {
+        let w = window_of(&t.aumid);
+        log(&format!("Toasts: Klick auf Toast einer Store-App – Fenster gefunden: {}", !w.is_null()));
+        if !w.is_null() {
+            if IsIconic(w) != 0 {
+                ShowWindow(w, SW_RESTORE);
+            }
+            SetForegroundWindow(w);
+            return;
+        }
+    }
     let (aumid, launch) = (t.aumid.clone(), t.launch.clone());
     std::thread::spawn(move || unsafe {
         use windows::core::HSTRING;
@@ -504,6 +519,43 @@ unsafe fn open(t: &Toast) {
             crate::apps::launch(&aumid);
         }
     });
+}
+
+/// Sichtbares Hauptfenster der App mit dieser AUMID (Fenster-Eigenschaft oder,
+/// bei Store-Apps, die AUMID des Prozesses). Null, wenn keins da ist.
+unsafe fn window_of(aumid: &str) -> HWND {
+    struct Find<'a>(&'a str, HWND);
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let f = &mut *(lp as *mut Find);
+        if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() {
+            return 1;
+        }
+        let matches = crate::apps::window_app_id(h).is_some_and(|id| id.eq_ignore_ascii_case(f.0)) || process_aumid(h).is_some_and(|id| id.eq_ignore_ascii_case(f.0));
+        if matches {
+            f.1 = h;
+            return 0;
+        }
+        1
+    }
+    let mut f = Find(aumid, null_mut());
+    EnumWindows(Some(each), &mut f as *mut Find as LPARAM);
+    f.1
+}
+
+/// AUMID des Prozesses hinter einem Fenster (nur Store-Apps haben eine).
+unsafe fn process_aumid(h: HWND) -> Option<String> {
+    use windows_sys::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if proc.is_null() {
+        return None;
+    }
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    let rc = GetApplicationUserModelId(proc, &mut len, buf.as_mut_ptr());
+    CloseHandle(proc);
+    (rc == 0 && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
 }
 
 /// Die Toasts, die gerade gezeichnet werden (Liste: neueste zuerst).
