@@ -220,6 +220,22 @@ fn settings_page(page: &str) -> Result<(String, String), String> {
     best.map(|(_, (de, en, u, _))| (local(de, en), u.to_string())).ok_or_else(|| tf!("Keine Einstellungsseite zu \"{page}\" gefunden", "No settings page found for \"{page}\""))
 }
 
+/// Klassische Systemsteuerungs-Seite für eine `ms-settings:`-Adresse (Shell-
+/// Modus, rein, testbar). Nur Seiten, die es als .cpl noch gibt.
+fn control_panel_for(uri: &str) -> Option<&'static str> {
+    let u = uri.trim_start_matches("ms-settings:");
+    Some(match u {
+        _ if u.starts_with("sound") => "mmsys.cpl",
+        _ if u.starts_with("network") => "ncpa.cpl",
+        _ if u.starts_with("power") || u.starts_with("battery") => "powercfg.cpl",
+        _ if u.starts_with("mouse") || u.starts_with("devices-touchpad") => "main.cpl",
+        _ if u.starts_with("dateandtime") => "timedate.cpl",
+        _ if u.starts_with("appsfeatures") => "appwiz.cpl",
+        _ if u.starts_with("regionformatting") || u.starts_with("regionlanguage") => "intl.cpl",
+        _ => return None,
+    })
+}
+
 impl Call {
     /// Ändert etwas am PC (im Testlauf nicht ausführen).
     fn changes_state(&self) -> bool {
@@ -281,6 +297,16 @@ impl Call {
                     Ok(tf!("Geöffnet: {p}", "Opened: {p}"))
                 }
                 Call::OpenSettings(name, uri) => {
+                    // Ohne Explorer startet die Einstellungen-App nicht (sie
+                    // hängt dann 45 s): klassische Systemsteuerung stattdessen.
+                    if crate::shellmode::active() {
+                        let cpl = control_panel_for(uri);
+                        shell_open("control.exe", cpl.unwrap_or(""), SW_SHOWNORMAL);
+                        return Ok(match cpl {
+                            Some(c) => tf!("Die Einstellungen-App läuft ohne Explorer nicht; stattdessen Systemsteuerung ({c}) für {name} geöffnet.", "The Settings app doesn't run without Explorer; opened Control Panel ({c}) for {name} instead."),
+                            None => tf!("Die Einstellungen-App läuft ohne Explorer nicht und für {name} gibt es keine Systemsteuerungs-Seite; die Systemsteuerung ist geöffnet.", "The Settings app doesn't run without Explorer and {name} has no Control Panel page; opened Control Panel."),
+                        });
+                    }
                     shell_open(uri, "", SW_SHOWNORMAL);
                     Ok(tf!("Einstellungen geöffnet: {name}", "Settings opened: {name}"))
                 }
@@ -589,6 +615,9 @@ mod tests {
         assert_eq!(page("Sound"), "ms-settings:sound");
         assert_eq!(page("Windows Update"), "ms-settings:windowsupdate");
         assert_eq!(page("ms-settings:display"), "ms-settings:display");
+        assert_eq!(control_panel_for("ms-settings:sound"), Some("mmsys.cpl"));
+        assert_eq!(control_panel_for("ms-settings:network-wifi"), Some("ncpa.cpl"));
+        assert_eq!(control_panel_for("ms-settings:windowsupdate"), None);
         assert!(parse("open_settings", r#"{"page":"ms-settings:x&calc"}"#).is_err());
         assert!(parse("open_settings", r#"{"page":"xyzzy"}"#).is_err());
     }
