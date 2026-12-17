@@ -228,7 +228,9 @@ fn main() {
         if !shellmode::active() {
             shell::wait_for_explorer(std::time::Duration::from_secs(30));
         }
-        util::log(&format!("Start {} (auf Explorer gewartet: {} ms)", env!("CARGO_PKG_VERSION"), t0.elapsed().as_millis()));
+        // Commit des CI-Builds, damit ein Log zeigt, welcher Build lief.
+        let build = option_env!("GITHUB_SHA").map_or("lokal", |s| s.get(..7).unwrap_or(s));
+        util::log(&format!("Start {} ({build}, auf Explorer gewartet: {} ms)", env!("CARGO_PKG_VERSION"), t0.elapsed().as_millis()));
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         dark_menus();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
