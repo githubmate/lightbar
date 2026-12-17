@@ -160,9 +160,15 @@ fn launch_without_explorer(id: &str) -> bool {
         crate::util::log(&format!("App-Start Datei-Explorer (Ordnerfenster): {ok}"));
         return ok;
     }
+    // Einstellungen: Ihr Protokoll bedient Windows ohne Explorer nicht (Test
+    // auf dem ARM64-Gerät) – stattdessen die Systemsteuerung als Ordnerfenster.
+    if family == "windows.immersivecontrolpanel_cw5n1h2txyewy" {
+        let ok = unsafe { crate::util::shell_exec("open", "explorer.exe", "shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}") };
+        crate::util::log(&format!("App-Start Einstellungen als Systemsteuerung: {ok}"));
+        return ok;
+    }
     let uri = match family.as_str() {
         "microsoft.windowsstore_8wekyb3d8bbwe" => "ms-windows-store:",
-        "windows.immersivecontrolpanel_cw5n1h2txyewy" => "ms-settings:",
         _ => return false,
     };
     std::thread::spawn(move || unsafe {
