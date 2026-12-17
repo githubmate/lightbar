@@ -202,6 +202,8 @@ fn main() {
         // entfernen, damit ihn von hier gestartete Programme nicht erben.
         if std::env::var_os(watchdog::WATCHED).is_none() {
             watchdog::spawn();
+        } else {
+            watchdog::WATCHING.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         std::env::remove_var(watchdog::WATCHED);
         let t0 = std::time::Instant::now();
@@ -218,7 +220,7 @@ fn main() {
             util::log("Leiste konnte nicht angelegt werden – Ende, Windows-Taskleiste wiederhergestellt");
             // Evtl. hat eine abgestürzte Vorgängerin Explorers Leiste versteckt.
             shell::restore();
-            if shellmode::active() {
+            if shellmode::active() && !watchdog::WATCHING.load(std::sync::atomic::Ordering::Relaxed) {
                 shellmode::start_explorer();
             }
             return;
@@ -246,7 +248,8 @@ fn main() {
         // Tray-Icons zurück an Explorer.
         tray::announce();
         // Shell-Test: Explorer wieder als Shell starten.
-        if shellmode::active() {
+        // Sonst übernimmt das der Wächter, sobald dieser Prozess beendet ist.
+        if shellmode::active() && !watchdog::WATCHING.load(std::sync::atomic::Ordering::Relaxed) {
             shellmode::start_explorer();
         }
         // Sofort beenden: Das Freigeben der Shell-Objekte (App-Katalog, COM)

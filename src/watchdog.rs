@@ -54,6 +54,10 @@ pub unsafe fn pong() {
 /// Aus dem normalen Start heraus: Wächter für diesen Prozess starten. Er
 /// verlässt das Job-Objekt der Aufgabenplanung, damit er nicht mit der
 /// Aufgabe endet.
+/// Läuft ein Wächter für diesen Prozess? (Er startet im Shell-Test Explorer
+/// wieder, sobald Lightbar endet.)
+pub static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn spawn() {
     use std::os::windows::process::CommandExt;
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
@@ -67,6 +71,8 @@ pub fn spawn() {
     };
     if start(CREATE_BREAKAWAY_FROM_JOB).or_else(|_| start(0)).is_err() {
         log("Wächter konnte nicht gestartet werden");
+    } else {
+        WATCHING.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -201,6 +207,11 @@ pub unsafe fn run(pid: u32) {
     while !proc.is_null() {
         let reason = match watch(proc, pid) {
             Outcome::Clean => {
+                // Shell-Test: Explorer erst starten, wenn Lightbar wirklich weg ist
+                // (aus dem endenden Prozess heraus kam Explorer nicht zuverlässig hoch).
+                if crate::shellmode::active() && GetSystemMetrics(SM_SHUTTINGDOWN) == 0 {
+                    crate::shellmode::start_explorer();
+                }
                 close(proc);
                 close(prev);
                 return;
