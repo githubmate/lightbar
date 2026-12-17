@@ -1831,7 +1831,13 @@ unsafe fn bar_menu(hwnd: HWND) {
             Item::Check(23, t!("Suche anzeigen", "Show search"), s.taskbar_search && crate::display::search_mode() > 0),
             Item::Check(24, t!("Aufgabenansicht anzeigen", "Show Task view"), crate::display::task_view_button()),
             Item::Check(29, t!("Automatisch ausblenden", "Auto-hide"), autohide_on()),
-            Item::Check(28, t!("Eingabesprache anzeigen", "Show input language"), s.input_lang),
+            // Mit nur einem Tastaturlayout zeigt die Leiste (wie Windows) nichts an –
+            // dann ausgegraut mit Hinweis statt eines Schalters ohne Wirkung.
+            if crate::kbd::poll().is_some() {
+                Item::Check(28, t!("Eingabesprache anzeigen", "Show input language"), s.input_lang)
+            } else {
+                Item::Label(t!("Eingabesprache anzeigen (nur ein Tastaturlayout)", "Show input language (only one keyboard layout)"))
+            },
             Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
             Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
             Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
