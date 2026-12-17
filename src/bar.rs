@@ -1831,6 +1831,7 @@ unsafe fn bar_menu(hwnd: HWND) {
             ),
             Item::Sub(t!("Startmenü", "Start menu"), vec![Item::Check(22, t!("Profilbild anzeigen", "Show profile picture"), s.start_avatar)]),
             Item::Sub(t!("Größe", "Size"), size_items(&s)),
+            Item::Sub(t!("Transparenz", "Transparency"), transparency_items(&s)),
             Item::Sub(t!("Uhr", "Clock"), clock_items(&s)),
             Item::Check(23, t!("Suche anzeigen", "Show search"), s.taskbar_search && crate::display::search_mode() > 0),
             Item::Check(24, t!("Aufgabenansicht anzeigen", "Show Task view"), crate::display::task_view_button()),
@@ -1904,6 +1905,11 @@ unsafe fn bar_menu(hwnd: HWND) {
         18 => crate::settings::update(|s| s.presentation = !s.presentation),
         30 => crate::shortcuts::edit(),
         33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
+        n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
+            let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
+            crate::settings::update(|s| s.bar_transparency = p);
+            apply_transparency_all();
+        }
         31 => {
             crate::workspace::save_current();
         }
@@ -2441,6 +2447,52 @@ const ID_CUSTOM_FORMAT: usize = 105;
 const ID_CLOCK_BOLD: usize = 106;
 const ID_FONT: usize = 110; // 110–114: Schriftart (Index in BarFont::ALL)
 const ID_SIZE: usize = 120; // 120 Automatisch, 121–124: feste Größen
+const ID_TRANSPARENCY: usize = 130; // 130–135: Stufen aus TRANSPARENCY_LEVELS
+const TRANSPARENCY_LEVELS: [u8; 6] = [0, 10, 20, 30, 40, 50];
+
+fn transparency_items(s: &crate::settings::Settings) -> Vec<Item<'static>> {
+    const LABELS: [&str; 5] = ["10 %", "20 %", "30 %", "40 %", "50 %"];
+    TRANSPARENCY_LEVELS
+        .iter()
+        .enumerate()
+        .map(|(n, &p)| {
+            let label = if p == 0 { t!("Aus (deckend)", "Off (opaque)") } else { LABELS[n - 1] };
+            Item::Check(ID_TRANSPARENCY + n, label, s.bar_transparency == p)
+        })
+        .collect()
+}
+
+/// Durchsichtigkeit aus den Einstellungen auf eine Leiste anwenden: ganz
+/// deckend ohne WS_EX_LAYERED (keine Zusatzkosten), sonst ein Alphawert für
+/// das ganze Fenster, den DWM beim Zusammensetzen anwendet.
+unsafe fn apply_transparency(h: HWND) {
+    if h.is_null() {
+        return;
+    }
+    let p = crate::settings::get().bar_transparency.min(crate::settings::MAX_TRANSPARENCY);
+    let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    let layered = ex & WS_EX_LAYERED as isize != 0;
+    if p == 0 {
+        if layered {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex & !(WS_EX_LAYERED as isize));
+            RedrawWindow(h, null(), null_mut(), RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
+        }
+        return;
+    }
+    if !layered {
+        SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED as isize);
+    }
+    let alpha = (255 * (100 - p as u32) / 100) as u8;
+    if SetLayeredWindowAttributes(h, 0, alpha, LWA_ALPHA) == 0 {
+        crate::util::log("Leiste: Durchsichtigkeit nicht gesetzt");
+    }
+}
+
+unsafe fn apply_transparency_all() {
+    for b in all_bars() {
+        apply_transparency(b);
+    }
+}
 
 const CLOCK_DISPLAYS: [crate::settings::ClockDisplay; 4] = {
     use crate::settings::ClockDisplay::*;
@@ -2558,6 +2610,7 @@ unsafe fn apply_style(resized: bool) {
     // Der Uhr-Takt läuft an der Hauptleiste (Sekunden ja/nein).
     schedule_clock(self::hwnd());
     for b in all_bars() {
+        apply_transparency(b);
         InvalidateRect(b, null(), 0);
     }
 }
@@ -4152,6 +4205,7 @@ unsafe fn create_secondary(inst: HINSTANCE, rect: RECT) -> Option<HWND> {
     let mut abd = appbar_data(hwnd);
     SHAppBarMessage(ABM_NEW, &mut abd);
     set_pos_secondary(hwnd);
+    apply_transparency(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     ensure_work_area(hwnd);
     dragdrop::register(hwnd);
@@ -5796,6 +5850,7 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
     refresh(hwnd, None);
     // Dateien auf App-Buttons ziehen (OLE).
     dragdrop::register(hwnd);
+    apply_transparency(hwnd);
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     // set_pos lief noch unsichtbar – jetzt den Arbeitsbereich prüfen.
     ensure_work_area(hwnd);

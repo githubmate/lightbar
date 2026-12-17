@@ -177,11 +177,17 @@ pub struct Settings {
     pub clock_bold: bool,
     /// Akkustand in Prozent neben dem Akkusymbol (waagerechte Leiste).
     pub battery_percent: bool,
+    /// Durchsichtigkeit der Leiste in Prozent (0 = deckend, höchstens
+    /// `MAX_TRANSPARENCY`, damit sie lesbar bleibt).
+    pub bar_transparency: u8,
 }
+
+/// Obergrenze für `bar_transparency`.
+pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0 };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -214,6 +220,7 @@ const KNOWN: &[&str] = &[
     "bar_font",
     "clock_bold",
     "battery_percent",
+    "bar_transparency",
 ];
 
 fn dir() -> Option<PathBuf> {
@@ -243,6 +250,11 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             "language" => s.language = crate::i18n::LangSetting::parse(v).unwrap_or(s.language),
             "input_lang" => s.input_lang = on,
             "battery_percent" => s.battery_percent = on,
+            "bar_transparency" => {
+                if let Ok(p) = v.trim_end_matches('%').trim().parse::<u8>() {
+                    s.bar_transparency = p.min(MAX_TRANSPARENCY);
+                }
+            }
             "taskbar_search" => s.taskbar_search = on,
             "week_numbers" => s.week_numbers = on,
             "bar_size" => s.bar_size = BarSize::parse(v).unwrap_or(s.bar_size),
@@ -265,7 +277,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -284,7 +296,8 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.clock_format.replace(['\r', '\n'], ""),
         s.bar_font.key(),
         b(s.clock_bold),
-        b(s.battery_percent)
+        b(s.battery_percent),
+        s.bar_transparency.min(MAX_TRANSPARENCY)
     );
     for line in extra {
         text.push_str(line);
@@ -417,6 +430,16 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transparency_is_clamped() {
+        assert_eq!(parse("bar_transparency=30\n").0.bar_transparency, 30);
+        assert_eq!(parse("bar_transparency=95\n").0.bar_transparency, MAX_TRANSPARENCY);
+        assert_eq!(parse("bar_transparency=abc\n").0.bar_transparency, 0);
+        let (s, extra) = parse(&serialize(&parse("bar_transparency=40\n").0, &[]));
+        assert_eq!(s.bar_transparency, 40);
+        assert!(extra.is_empty());
+    }
 
     #[test]
     fn round_trip_keeps_unknown_keys() {
