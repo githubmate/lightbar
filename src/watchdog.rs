@@ -280,6 +280,8 @@ const OLD_EXIT_WAIT_MS: u32 = 300_000;
 /// Aufgeben: Windows-Taskleiste zurück, im Shell-Test Explorer wieder starten.
 unsafe fn give_up() {
     crate::shell::restore();
+    // Fenster der eigenen virtuellen Desktops wieder zeigen.
+    crate::vdesk::recover();
     if crate::shellmode::active() {
         crate::shellmode::start_explorer();
     }

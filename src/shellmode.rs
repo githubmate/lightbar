@@ -132,6 +132,64 @@ unsafe fn running_in_session(name: &str) -> bool {
     found
 }
 
+/// Elternprozess (Name) eines Prozesses – zum Deuten, wer Explorer neu startet.
+unsafe fn parent_name(pid: u32) -> String {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if snap == INVALID_HANDLE_VALUE {
+        return "?".into();
+    }
+    let mut e: PROCESSENTRY32W = std::mem::zeroed();
+    e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut parent = None;
+    let mut ok = Process32FirstW(snap, &mut e) != 0;
+    while ok && parent.is_none() {
+        if e.th32ProcessID == pid {
+            parent = Some(e.th32ParentProcessID);
+        }
+        ok = Process32NextW(snap, &mut e) != 0;
+    }
+    CloseHandle(snap);
+    match parent {
+        Some(pp) => process_name(pp).unwrap_or_else(|| format!("beendet (PID {pp})")),
+        None => "?".into(),
+    }
+}
+
+/// Erneute Beenden-Versuche nach Explorers Rückkehr (Zeitpunkte).
+static RETURNS: std::sync::Mutex<Vec<std::time::Instant>> = std::sync::Mutex::new(Vec::new());
+/// Höchstens so oft je 10 Minuten; danach läuft Lightbar neben Explorer.
+const MAX_RETURNS: usize = 3;
+
+/// Aus der Leiste bei einem fremden "TaskbarCreated": Ist Explorers Shell
+/// zurück (von Windows oder einem Programm neu gestartet), wird sie erneut
+/// beendet. `true`: erledigt, der Aufrufer übernimmt nichts.
+pub unsafe fn explorer_returned(ours: HWND) -> bool {
+    if !active() {
+        return false;
+    }
+    let ex = explorer_tray(ours);
+    if ex.is_null() {
+        return true;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(ex, &mut pid);
+    let recent = {
+        let Ok(mut r) = RETURNS.lock() else { return false };
+        r.retain(|t| t.elapsed().as_secs() < 600);
+        r.push(std::time::Instant::now());
+        r.len()
+    };
+    log(&format!("Shell-Test: Explorer ist zurück (gestartet von {}), {recent}. Mal in 10 min", parent_name(pid)));
+    if recent > MAX_RETURNS {
+        log("Shell-Test: Explorer kommt immer wieder – Lightbar läuft neben Explorer weiter");
+        ACTIVE.store(false, Ordering::Relaxed);
+        crate::toasts::stop();
+        return false;
+    }
+    enter(ours)
+}
+
 const EXPERIENCE_HOST_EXE: &str = "ShellExperienceHost.exe";
 
 /// Nach dem Anlegen der Leiste: Explorers Shell regulär beenden. Gewartet

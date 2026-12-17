@@ -111,6 +111,10 @@ pub const WM_BAR_SHELL_STOPPED: u32 = WM_APP + 58;
 pub const WM_BAR_DESKTOP: u32 = WM_APP + 59;
 pub const WM_BAR_SNAP: u32 = WM_APP + 60;
 pub const WM_BAR_SNIP: u32 = WM_APP + 61;
+/// Aufgabenansicht und eigene Desktops (nur im Shell-Test); VDESK wParam:
+/// 0 neu, 1 zurück, 2 weiter, 3 schließen.
+pub const WM_BAR_TASKVIEW: u32 = WM_APP + 62;
+pub const WM_BAR_VDESK: u32 = WM_APP + 63;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1028,7 +1032,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
         // zeigen Zweitleisten nur Start und Apps).
         search: if primary && settings.taskbar_search { crate::display::search_mode() } else { 0 },
         // Die Aufgabenansicht gehört zu Explorer: im Shell-Test kein Knopf.
-        task_view: primary && crate::display::task_view_button() && !crate::shellmode::active(),
+        task_view: primary && crate::display::task_view_button(),
         clock_w: crate::clockfmt::width(&clock_spec(&settings, vertical), &clock_font(&settings, size), dpi) + 2 * CLOCK_PAD,
     });
     if primary {
@@ -4758,6 +4762,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         if crate::shell::own_announce_recent() {
             return 0;
         }
+        // Shell-Test: Explorer kam zurück – erneut beenden statt daneben laufen.
+        if crate::shellmode::explorer_returned(hwnd) {
+            return 0;
+        }
         // Nach dem Login kann Explorer später fertig sein als wir: dann seine
         // Leiste jetzt (erneut) ausblenden und auf Auto-Ausblenden stellen.
         crate::shell::takeover();
@@ -4957,6 +4965,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_SNIP => {
             crate::winops::snip();
+            0
+        }
+        WM_BAR_TASKVIEW => {
+            crate::taskview::toggle();
+            0
+        }
+        WM_BAR_VDESK => {
+            match wp {
+                0 => crate::vdesk::create(),
+                1 => crate::vdesk::step(-1),
+                2 => crate::vdesk::step(1),
+                3 => crate::vdesk::close_current(),
+                _ => {}
+            }
             0
         }
         WM_BAR_NOTIFICATIONS => {
@@ -5414,6 +5436,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::More => more_menu(hwnd),
                 Hit::Search => crate::start::toggle(true),
                 // Win+Tab, wie die Aufgabenansicht-Taste von Windows.
+                Hit::TaskView if crate::shellmode::active() => crate::taskview::toggle(),
                 Hit::TaskView => send_keys(&[(VK_LWIN, false), (VK_TAB, false), (VK_TAB, true), (VK_LWIN, true)]),
                 Hit::None => {}
             }

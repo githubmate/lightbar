@@ -32,10 +32,12 @@ mod taskband;
 mod status;
 mod toasts;
 mod tooltip;
+mod taskview;
 mod tray;
 mod uia;
 mod usage;
 mod util;
+mod vdesk;
 mod watchdog;
 mod winops;
 
@@ -222,6 +224,9 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         dark_menus();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // Von einer abgestürzten Vorgängerin versteckte Fenster (eigene
+        // virtuelle Desktops) wieder zeigen.
+        vdesk::recover();
         let inst = GetModuleHandleW(null());
         if bar::create(inst).is_null() {
             util::log("Leiste konnte nicht angelegt werden – Ende, Windows-Taskleiste wiederhergestellt");
@@ -237,6 +242,9 @@ fn main() {
         quick::create(inst);
         tooltip::create(inst);
         preview::create(inst);
+        if shellmode::active() {
+            taskview::create(inst);
+        }
         calendar::create(inst);
         tray::create_overflow(inst);
         keyhook::spawn();
@@ -253,6 +261,8 @@ fn main() {
             DispatchMessageW(&msg);
         }
         toasts::stop();
+        // Fenster anderer Desktops nicht versteckt zurücklassen.
+        vdesk::recover();
         // Tray-Icons zurück an Explorer.
         tray::announce();
         // Shell-Test: Explorer wieder als Shell starten.

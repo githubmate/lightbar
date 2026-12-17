@@ -56,7 +56,7 @@ unsafe fn modifiers() -> (bool, bool, bool) {
 unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usize)> {
     let a = action(vk, mods)?;
     // Diese Kürzel bedient sonst Explorer; ohne ihn übernimmt Lightbar sie.
-    let shell_only = matches!(a, Action::Notifications | Action::Desktop | Action::Snap(_) | Action::Snip);
+    let shell_only = matches!(a, Action::Notifications | Action::Desktop | Action::Snap(_) | Action::Snip | Action::TaskView | Action::VDesk(_));
     if shell_only && !crate::shellmode::active() {
         return None;
     }
@@ -68,6 +68,8 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::Desktop => (bar::hwnd(), bar::WM_BAR_DESKTOP, 0),
         Action::Snap(d) => (bar::hwnd(), bar::WM_BAR_SNAP, d as usize),
         Action::Snip => (bar::hwnd(), bar::WM_BAR_SNIP, 0),
+        Action::TaskView => (bar::hwnd(), bar::WM_BAR_TASKVIEW, 0),
+        Action::VDesk(op) => (bar::hwnd(), bar::WM_BAR_VDESK, op),
         Action::FocusTasks => (bar::hwnd(), bar::WM_BAR_FOCUS, 0),
         Action::FocusTray => (bar::hwnd(), bar::WM_BAR_TRAYFOCUS, 0),
         Action::App(n) => (bar::hwnd(), bar::WM_BAR_NUM, n),
@@ -88,6 +90,10 @@ enum Action {
     Desktop,
     Snap(crate::winops::Snap),
     Snip,
+    /// Win+Tab und Win+Strg+D/←/→/F4 (eigene Desktops), nur im Shell-Test.
+    /// VDesk: 0 neu, 1 zurück, 2 weiter, 3 schließen.
+    TaskView,
+    VDesk(usize),
     FocusTasks,
     FocusTray,
     App(usize),
@@ -118,11 +124,18 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             VK_RIGHT => Action::Snap(crate::winops::Snap::Right),
             VK_UP => Action::Snap(crate::winops::Snap::Up),
             VK_DOWN => Action::Snap(crate::winops::Snap::Down),
+            VK_TAB => Action::TaskView,
             _ => Action::App(nth?),
         }),
         (true, false, false) if vk == VK_KEY_S => Some(Action::Snip),
         (true, false, false) => Some(Action::NewInstance(nth?)),
-        (false, true, false) => Some(Action::LastWindow(nth?)),
+        (false, true, false) => Some(match vk {
+            VK_KEY_D => Action::VDesk(0),
+            VK_LEFT => Action::VDesk(1),
+            VK_RIGHT => Action::VDesk(2),
+            VK_F4 => Action::VDesk(3),
+            _ => Action::LastWindow(nth?),
+        }),
         (false, false, true) => Some(Action::JumpList(nth?)),
         _ => None,
     }
@@ -303,8 +316,11 @@ mod tests {
         assert_eq!(action(VK_KEY_S, SHIFT), Some(Action::Snip));
         assert_eq!(action(VK_KEY_D, NONE), Some(Action::Desktop));
         assert_eq!(action(VK_LEFT, NONE), Some(Action::Snap(crate::winops::Snap::Left)));
-        assert_eq!(action(VK_LEFT, CTRL), None);
-        assert_eq!(action(b'D' as u16, CTRL), None);
+        assert_eq!(action(VK_LEFT, CTRL), Some(Action::VDesk(1)));
+        assert_eq!(action(VK_KEY_D, CTRL), Some(Action::VDesk(0)));
+        assert_eq!(action(VK_F4, CTRL), Some(Action::VDesk(3)));
+        assert_eq!(action(VK_TAB, NONE), Some(Action::TaskView));
+        assert_eq!(action(VK_TAB, SHIFT), None);
         assert_eq!(action(b'E' as u16, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
     }

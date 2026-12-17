@@ -35,7 +35,8 @@ pub unsafe fn toggle_desktop() {
     if still {
         // Hinterstes zuerst, damit die Reihenfolge stimmt; das vorderste aktiv.
         for (i, &h) in saved.iter().enumerate().rev() {
-            if IsWindow(h as HWND) != 0 {
+            // Unsichtbare gehören zu einem anderen Desktop (`vdesk`).
+            if IsWindow(h as HWND) != 0 && IsWindowVisible(h as HWND) != 0 {
                 ShowWindow(h as HWND, if i == 0 { SW_RESTORE } else { SW_SHOWNOACTIVATE });
             }
         }
