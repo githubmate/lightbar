@@ -226,6 +226,27 @@ pub unsafe fn move_window(h: HWND, to: usize) {
     save(&s.hidden);
 }
 
+/// Win+Strg+Umschalt+←/→: aktives Fenster auf den Nachbar-Desktop
+/// verschieben und mitgehen. Am letzten Desktop entsteht nach rechts ein neuer.
+pub unsafe fn move_active(delta: isize) {
+    let h = GetForegroundWindow();
+    if h.is_null() || !crate::bar::is_task_window(h) || pid_of(h) == windows_sys::Win32::System::Threading::GetCurrentProcessId() {
+        return;
+    }
+    let (cur, n) = (current() as isize, count() as isize);
+    let to = cur + delta;
+    if to < 0 || to >= MAX as isize {
+        return;
+    }
+    if to >= n {
+        if let Ok(mut s) = STATE.lock() {
+            s.count += 1;
+        }
+    }
+    move_window(h, to as usize);
+    switch_to(to as usize);
+}
+
 /// Anzahl Fenster je Desktop (für die Aufgabenansicht).
 pub unsafe fn windows_per_desktop() -> Vec<usize> {
     let Ok(s) = STATE.lock() else { return vec![] };

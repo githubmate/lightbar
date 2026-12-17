@@ -25,12 +25,13 @@ use crate::{bar, start};
 use crate::util::send_keys;
 
 const VK_MASK: VIRTUAL_KEY = 0xE8;
+#[cfg(test)]
 const VK_KEY_S: u16 = b'S' as u16;
-const VK_KEY_X: u16 = b'X' as u16;
-const VK_KEY_A: u16 = b'A' as u16;
-const VK_KEY_N: u16 = b'N' as u16;
+#[cfg(test)]
 const VK_KEY_T: u16 = b'T' as u16;
+#[cfg(test)]
 const VK_KEY_B: u16 = b'B' as u16;
+#[cfg(test)]
 const VK_KEY_D: u16 = b'D' as u16;
 
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
@@ -91,7 +92,7 @@ enum Action {
     Snap(crate::winops::Snap),
     Snip,
     /// Win+Tab und Win+Strg+D/←/→/F4 (eigene Desktops), nur im Shell-Test.
-    /// VDesk: 0 neu, 1 zurück, 2 weiter, 3 schließen.
+    /// VDesk: 0 neu, 1 zurück, 2 weiter, 3 schließen, 4/5 Fenster zurück/weiter.
     TaskView,
     VDesk(usize),
     FocusTasks,
@@ -102,41 +103,46 @@ enum Action {
     JumpList(usize),
 }
 
-/// Welche Win-Kombination wir selbst bedienen (rein, testbar). Zahlen 1…9 und
+/// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
 /// 0 (= zehnte App) wie bei Windows, mit genau einer Zusatztaste:
 /// Shift = neue Instanz, Strg = letztes aktives Fenster, Alt = Sprungliste.
 fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
+    use crate::shortcuts::Named as N;
+    use crate::winops::Snap;
+    // Anpassbare Kürzel (shortcuts.txt, sonst die Vorgaben).
+    if let Some(n) = crate::shortcuts::lookup(vk, (shift, ctrl, alt)) {
+        return Some(match n {
+            N::Search => Action::Search,
+            N::WinX => Action::WinX,
+            N::Quick => Action::Quick,
+            N::Notifications => Action::Notifications,
+            N::FocusTasks => Action::FocusTasks,
+            N::FocusTray => Action::FocusTray,
+            N::Desktop => Action::Desktop,
+            N::SnapLeft => Action::Snap(Snap::Left),
+            N::SnapRight => Action::Snap(Snap::Right),
+            N::SnapUp => Action::Snap(Snap::Up),
+            N::SnapDown => Action::Snap(Snap::Down),
+            N::Snip => Action::Snip,
+            N::TaskView => Action::TaskView,
+            N::DesktopNew => Action::VDesk(0),
+            N::DesktopPrev => Action::VDesk(1),
+            N::DesktopNext => Action::VDesk(2),
+            N::DesktopClose => Action::VDesk(3),
+            N::MovePrev => Action::VDesk(4),
+            N::MoveNext => Action::VDesk(5),
+        });
+    }
     let nth = match vk {
         0x31..=0x39 => Some((vk - 0x31) as usize),
         0x30 => Some(9),
         _ => None,
-    };
+    }?;
     match (shift, ctrl, alt) {
-        (false, false, false) => Some(match vk {
-            VK_KEY_S => Action::Search,
-            VK_KEY_X => Action::WinX,
-            VK_KEY_A => Action::Quick,
-            VK_KEY_N => Action::Notifications,
-            VK_KEY_T => Action::FocusTasks,
-            VK_KEY_B => Action::FocusTray,
-            VK_KEY_D => Action::Desktop,
-            VK_LEFT => Action::Snap(crate::winops::Snap::Left),
-            VK_RIGHT => Action::Snap(crate::winops::Snap::Right),
-            VK_UP => Action::Snap(crate::winops::Snap::Up),
-            VK_DOWN => Action::Snap(crate::winops::Snap::Down),
-            VK_TAB => Action::TaskView,
-            _ => Action::App(nth?),
-        }),
-        (true, false, false) if vk == VK_KEY_S => Some(Action::Snip),
-        (true, false, false) => Some(Action::NewInstance(nth?)),
-        (false, true, false) => Some(match vk {
-            VK_KEY_D => Action::VDesk(0),
-            VK_LEFT => Action::VDesk(1),
-            VK_RIGHT => Action::VDesk(2),
-            VK_F4 => Action::VDesk(3),
-            _ => Action::LastWindow(nth?),
-        }),
-        (false, false, true) => Some(Action::JumpList(nth?)),
+        (false, false, false) => Some(Action::App(nth)),
+        (true, false, false) => Some(Action::NewInstance(nth)),
+        (false, true, false) => Some(Action::LastWindow(nth)),
+        (false, false, true) => Some(Action::JumpList(nth)),
         _ => None,
     }
 }
@@ -178,6 +184,8 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                     // war dann keine Win-Taste wirklich unten. Tastenwiederholung beim
                     // Festhalten zählt nicht als neuer Druck.
                     if !WIN_DOWN.swap(true, Ordering::Relaxed) || !win_physically_down() {
+                        // Geänderte shortcuts.txt übernehmen (nur Änderungsdatum prüfen).
+                        crate::shortcuts::refresh();
                         COMBO.store(false, Ordering::Relaxed);
                         SWALLOWED.store(false, Ordering::Relaxed);
                         SWALLOWED_VK.store(0, Ordering::Relaxed);
@@ -321,6 +329,7 @@ mod tests {
         assert_eq!(action(VK_F4, CTRL), Some(Action::VDesk(3)));
         assert_eq!(action(VK_TAB, NONE), Some(Action::TaskView));
         assert_eq!(action(VK_TAB, SHIFT), None);
+        assert_eq!(action(VK_RIGHT, (true, true, false)), Some(Action::VDesk(5)));
         assert_eq!(action(b'E' as u16, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
     }

@@ -1,0 +1,281 @@
+//! Anpassbare Win-Tastenkürzel: `%APPDATA%\Lightbar\shortcuts.txt`, eine
+//! Zeile je Aktion (`task_view = Win+Tab`, `snip = none`). Fehlende Zeilen
+//! behalten ihre Vorgabe. Die Datei wird beim nächsten Druck der Win-Taste nach
+//! dem Speichern neu gelesen (nur ihr Änderungsdatum wird geprüft, kein Takt).
+//!
+//! Nur Kombinationen mit Win: Lightbars Tastaturhook sieht nur diese. Win+1…0
+//! (Apps der Leiste) sind fest wie bei Windows.
+
+use std::sync::RwLock;
+use std::time::SystemTime;
+
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+pub const SHIFT: u8 = 1;
+pub const CTRL: u8 = 2;
+pub const ALT: u8 = 4;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Named {
+    Search,
+    WinX,
+    Quick,
+    Notifications,
+    FocusTasks,
+    FocusTray,
+    Desktop,
+    SnapLeft,
+    SnapRight,
+    SnapUp,
+    SnapDown,
+    Snip,
+    TaskView,
+    DesktopNew,
+    DesktopPrev,
+    DesktopNext,
+    DesktopClose,
+    MovePrev,
+    MoveNext,
+}
+
+/// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
+const TABLE: &[(&str, Named, &str, &str)] = &[
+    ("search", Named::Search, "Win+S", "Start/search"),
+    ("winx", Named::WinX, "Win+X", "Quick link menu"),
+    ("quick_settings", Named::Quick, "Win+A", "Quick settings"),
+    ("notifications", Named::Notifications, "Win+N", "Notification list (shell mode)"),
+    ("focus_taskbar", Named::FocusTasks, "Win+T", "Focus taskbar buttons"),
+    ("focus_tray", Named::FocusTray, "Win+B", "Focus tray icons"),
+    ("show_desktop", Named::Desktop, "Win+D", "Show desktop (shell mode)"),
+    ("snap_left", Named::SnapLeft, "Win+Left", "Snap window left (shell mode)"),
+    ("snap_right", Named::SnapRight, "Win+Right", "Snap window right (shell mode)"),
+    ("maximize", Named::SnapUp, "Win+Up", "Maximize window (shell mode)"),
+    ("restore_minimize", Named::SnapDown, "Win+Down", "Restore or minimize window (shell mode)"),
+    ("snip", Named::Snip, "Win+Shift+S", "Snipping Tool (shell mode)"),
+    ("task_view", Named::TaskView, "Win+Tab", "Task View (shell mode)"),
+    ("desktop_new", Named::DesktopNew, "Win+Ctrl+D", "New virtual desktop (shell mode)"),
+    ("desktop_prev", Named::DesktopPrev, "Win+Ctrl+Left", "Previous desktop (shell mode)"),
+    ("desktop_next", Named::DesktopNext, "Win+Ctrl+Right", "Next desktop (shell mode)"),
+    ("desktop_close", Named::DesktopClose, "Win+Ctrl+F4", "Close desktop (shell mode)"),
+    ("move_window_prev", Named::MovePrev, "Win+Ctrl+Shift+Left", "Move window to previous desktop (shell mode)"),
+    ("move_window_next", Named::MoveNext, "Win+Ctrl+Shift+Right", "Move window to next desktop (shell mode)"),
+];
+
+/// (Taste, Zusatztasten) → Aktion.
+type Bindings = Vec<(u16, u8, Named)>;
+
+struct Loaded {
+    bindings: Bindings,
+    stamp: Option<SystemTime>,
+}
+
+static LOADED: RwLock<Option<Loaded>> = RwLock::new(None);
+
+const KEYS: &[(&str, u16)] = &[
+    ("left", VK_LEFT),
+    ("right", VK_RIGHT),
+    ("up", VK_UP),
+    ("down", VK_DOWN),
+    ("tab", VK_TAB),
+    ("space", VK_SPACE),
+    ("enter", VK_RETURN),
+    ("esc", VK_ESCAPE),
+    ("home", VK_HOME),
+    ("end", VK_END),
+    ("pageup", VK_PRIOR),
+    ("pagedown", VK_NEXT),
+    ("insert", VK_INSERT),
+    ("delete", VK_DELETE),
+    ("plus", VK_OEM_PLUS),
+    ("minus", VK_OEM_MINUS),
+    ("comma", VK_OEM_COMMA),
+    ("period", VK_OEM_PERIOD),
+];
+
+fn key_code(name: &str) -> Option<u16> {
+    let n = name.to_ascii_lowercase();
+    if n.len() == 1 {
+        let c = n.as_bytes()[0];
+        // Ziffern gehören den Apps der Leiste (Win+1…0).
+        return c.is_ascii_lowercase().then(|| c.to_ascii_uppercase() as u16);
+    }
+    if let Some(f) = n.strip_prefix('f').and_then(|d| d.parse::<u16>().ok()) {
+        return (1..=24).contains(&f).then(|| VK_F1 + f - 1);
+    }
+    KEYS.iter().find(|(k, _)| *k == n).map(|&(_, v)| v)
+}
+
+/// „Win+Ctrl+Shift+Left“ → (Taste, Zusatztasten). `Ok(None)` = „none“ (aus).
+fn parse_combo(s: &str) -> Result<Option<(u16, u8)>, String> {
+    let s = s.trim();
+    if s.eq_ignore_ascii_case("none") || s.is_empty() {
+        return Ok(None);
+    }
+    let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+    let (key, mods) = parts.split_last().ok_or("leer")?;
+    let (mut win, mut m) = (false, 0u8);
+    for p in mods {
+        match p.to_ascii_lowercase().as_str() {
+            "win" => win = true,
+            "shift" => m |= SHIFT,
+            "ctrl" | "control" | "strg" => m |= CTRL,
+            "alt" => m |= ALT,
+            other => return Err(format!("unbekannte Zusatztaste „{other}“")),
+        }
+    }
+    if !win {
+        return Err("Win fehlt (nur Win-Kombinationen möglich)".into());
+    }
+    let vk = key_code(key).ok_or_else(|| format!("unbekannte Taste „{key}“"))?;
+    Ok(Some((vk, m)))
+}
+
+fn defaults() -> Bindings {
+    TABLE.iter().filter_map(|&(_, a, d, _)| parse_combo(d).ok().flatten().map(|(vk, m)| (vk, m, a))).collect()
+}
+
+/// Datei lesen (rein, testbar): Vorgaben, überschrieben von den Zeilen der
+/// Datei. Fehler kommen als Text zurück (nur Zeilennummer und Grund).
+fn parse_file(text: &str) -> (Bindings, Vec<String>) {
+    let mut chosen: Vec<(Named, Option<(u16, u8)>)> = TABLE.iter().map(|&(_, a, d, _)| (a, parse_combo(d).ok().flatten())).collect();
+    let mut errors = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((name, value)) = line.split_once('=') else {
+            errors.push(format!("Zeile {}: „=“ fehlt", i + 1));
+            continue;
+        };
+        let Some(&(_, a, _, _)) = TABLE.iter().find(|(n, ..)| n.eq_ignore_ascii_case(name.trim())) else {
+            errors.push(format!("Zeile {}: unbekannte Aktion", i + 1));
+            continue;
+        };
+        match parse_combo(value) {
+            Ok(c) => {
+                if let Some(slot) = chosen.iter_mut().find(|(x, _)| *x == a) {
+                    slot.1 = c;
+                }
+            }
+            Err(e) => errors.push(format!("Zeile {}: {e}", i + 1)),
+        }
+    }
+    let mut out: Bindings = Vec::new();
+    for (a, c) in chosen {
+        let Some((vk, m)) = c else { continue };
+        if out.iter().any(|&(v, mm, _)| v == vk && mm == m) {
+            errors.push(format!("{} doppelt belegt – zählt nur einmal", name_of(a)));
+            continue;
+        }
+        out.push((vk, m, a));
+    }
+    (out, errors)
+}
+
+fn name_of(a: Named) -> &'static str {
+    TABLE.iter().find(|t| t.1 == a).map(|t| t.0).unwrap_or("?")
+}
+
+fn path() -> Option<std::path::PathBuf> {
+    crate::util::data_dir().map(|d| d.join("shortcuts.txt"))
+}
+
+fn stamp() -> Option<SystemTime> {
+    std::fs::metadata(path()?).and_then(|m| m.modified()).ok()
+}
+
+/// Bei jedem neuen Druck der Win-Taste (Hook-Thread): Datei geändert? Dann neu lesen.
+pub fn refresh() {
+    let now = stamp();
+    if LOADED.read().ok().is_some_and(|l| l.as_ref().is_some_and(|l| l.stamp == now)) {
+        return;
+    }
+    let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+    let (bindings, errors) = parse_file(&text);
+    if now.is_some() {
+        crate::util::log(&format!("Tastenkürzel gelesen: {} belegt, {} Fehler", bindings.len(), errors.len()));
+        for e in errors.iter().take(10) {
+            crate::util::log(&format!("Tastenkürzel: {e}"));
+        }
+    }
+    if let Ok(mut l) = LOADED.write() {
+        *l = Some(Loaded { bindings, stamp: now });
+    }
+}
+
+/// Welche Aktion liegt auf Win + (Zusatztasten) + Taste?
+pub fn lookup(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Named> {
+    let m = (shift as u8 * SHIFT) | (ctrl as u8 * CTRL) | (alt as u8 * ALT);
+    let find = |b: &Bindings| b.iter().find(|&&(v, mm, _)| v == vk && mm == m).map(|&(_, _, a)| a);
+    match LOADED.read().ok().as_ref().and_then(|l| l.as_ref().map(|l| find(&l.bindings))) {
+        Some(found) => found,
+        None => find(&defaults()),
+    }
+}
+
+fn template() -> String {
+    let mut s = String::from(
+        "# Lightbar shortcuts. One line per action: name = Win+[Ctrl+][Shift+][Alt+]Key\n\
+         # Keys: A-Z, F1-F24, Left, Right, Up, Down, Tab, Space, Enter, Esc, Home, End,\n\
+         # PageUp, PageDown, Insert, Delete, Plus, Minus, Comma, Period.\n\
+         # \"none\" switches a shortcut off (Windows then handles the keys).\n\
+         # Win+1...0 (taskbar apps) are fixed. Changes apply the next time you press Win.\n\
+         # Errors are written to lightbar.log.\n\n",
+    );
+    for (name, _, default, what) in TABLE {
+        s.push_str(&format!("# {what}\n{name} = {default}\n"));
+    }
+    s
+}
+
+/// Aus dem Leistenmenü: Datei (mit Vorgaben) anlegen, falls nötig, und im
+/// Editor öffnen.
+pub unsafe fn edit() {
+    let Some(p) = path() else { return };
+    if !p.exists() {
+        if let Err(e) = crate::util::write_atomic(&p, template().as_bytes()) {
+            crate::util::log(&format!("Tastenkürzel-Datei nicht angelegt: {e}"));
+            return;
+        }
+    }
+    crate::util::shell_open("notepad.exe", &format!("\"{}\"", p.display()), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combos_parse() {
+        assert_eq!(parse_combo("Win+Ctrl+Shift+Left"), Ok(Some((VK_LEFT, CTRL | SHIFT))));
+        assert_eq!(parse_combo(" win + strg + f4 "), Ok(Some((VK_F4, CTRL))));
+        assert_eq!(parse_combo("Win+Q"), Ok(Some((b'Q' as u16, 0))));
+        assert_eq!(parse_combo("none"), Ok(None));
+        assert!(parse_combo("Ctrl+Q").is_err());
+        assert!(parse_combo("Win+1").is_err());
+        assert!(parse_combo("Win+Hyper+Q").is_err());
+    }
+
+    #[test]
+    fn file_overrides_defaults_and_reports_errors() {
+        let (b, errors) = parse_file("# comment\ntask_view = Win+Q\nsnip = none\nnonsense\nfoo = Win+Z\n");
+        assert!(b.contains(&(b'Q' as u16, 0, Named::TaskView)));
+        assert!(!b.iter().any(|x| x.2 == Named::Snip));
+        assert!(b.contains(&(b'S' as u16, 0, Named::Search)));
+        assert_eq!(errors.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_keeps_first() {
+        let (b, errors) = parse_file("winx = Win+S\n");
+        assert_eq!(b.iter().filter(|x| x.0 == b'S' as u16 && x.1 == 0).count(), 1);
+        assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn defaults_are_all_valid() {
+        assert_eq!(defaults().len(), TABLE.len());
+        assert!(template().contains("move_window_next = Win+Ctrl+Shift+Right"));
+    }
+}

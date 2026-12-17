@@ -112,7 +112,7 @@ pub const WM_BAR_DESKTOP: u32 = WM_APP + 59;
 pub const WM_BAR_SNAP: u32 = WM_APP + 60;
 pub const WM_BAR_SNIP: u32 = WM_APP + 61;
 /// Aufgabenansicht und eigene Desktops (nur im Shell-Test); VDESK wParam:
-/// 0 neu, 1 zurück, 2 weiter, 3 schließen.
+/// 0 neu, 1 zurück, 2 weiter, 3 schließen, 4/5 aktives Fenster zurück/weiter.
 pub const WM_BAR_TASKVIEW: u32 = WM_APP + 62;
 pub const WM_BAR_VDESK: u32 = WM_APP + 63;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
@@ -1817,6 +1817,7 @@ unsafe fn bar_menu(hwnd: HWND) {
             Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
             Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
             Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
+            Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
             Item::Sub(t!("Bildschirme", "Displays"), screens),
             Item::Sub(
                 t!("Sprache", "Language"),
@@ -1871,6 +1872,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         }
         5 => crate::settings::update(|s| s.mono_tray = !s.mono_tray),
         18 => crate::settings::update(|s| s.presentation = !s.presentation),
+        30 => crate::shortcuts::edit(),
         25 => set_language(LangSetting::Auto),
         26 => set_language(LangSetting::De),
         27 => set_language(LangSetting::En),
@@ -4977,6 +4979,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 1 => crate::vdesk::step(-1),
                 2 => crate::vdesk::step(1),
                 3 => crate::vdesk::close_current(),
+                4 => crate::vdesk::move_active(-1),
+                5 => crate::vdesk::move_active(1),
                 _ => {}
             }
             0

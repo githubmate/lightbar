@@ -27,6 +27,7 @@ mod quick;
 mod settings;
 mod shell;
 mod shellmode;
+mod shortcuts;
 mod start;
 mod taskband;
 mod status;
