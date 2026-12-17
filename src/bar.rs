@@ -793,7 +793,7 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     let status = if i.primary {
         let glyphs = 2 + i.battery as i32;
         let status_r = clock.left - px(dpi, 4);
-        let pct = if i.battery && i.battery_pct { px(dpi, pct_w(&m)) } else { 0 };
+        let pct = if i.battery && pct_fits(i.battery_pct, w, dpi) { px(dpi, pct_w(&m)) } else { 0 };
         RECT { left: status_r - glyphs * px(dpi, m.glyph_w) - px(dpi, 16) - pct, top, right: status_r, bottom }
     } else {
         RECT { left: clock.left, right: clock.left, ..empty }
@@ -2346,10 +2346,20 @@ fn pct_w(m: &Metrics) -> i32 {
     m.font * 5 / 2 + 4
 }
 
+/// Prozentanzeige nur bei genug Platz (unter 800 logischen Pixeln Breite
+/// gehen die App-Buttons vor).
+fn pct_fits(wanted: bool, width: i32, dpi: u32) -> bool {
+    wanted && width * 96 / dpi.max(1) as i32 >= 800
+}
+
 /// Rechte Kante der Status-Symbole: ohne die Prozentanzeige des Akkus.
+/// Ob die Anzeige da ist, sagt die Breite, die `layout` dem Status gab.
 unsafe fn status_glyphs_right(l: &Layout, dpi: u32, battery: bool) -> i32 {
-    let on = battery && crate::settings::get().battery_percent && !crate::display::edge().vertical();
-    l.status.right - if on { px(dpi, pct_w(&metrics(bar_size()))) } else { 0 }
+    let m = metrics(bar_size());
+    let plain = (2 + battery as i32) * px(dpi, m.glyph_w) + px(dpi, 16);
+    let pct = px(dpi, pct_w(&m));
+    let on = battery && !crate::display::edge().vertical() && l.status.right - l.status.left >= plain + pct;
+    l.status.right - if on { pct } else { 0 }
 }
 
 fn status_glyph_at(left: i32, right: i32, n: i32, glyph_w: i32, x: i32) -> Option<usize> {
