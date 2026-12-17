@@ -106,6 +106,11 @@ pub const WM_BAR_NUM: u32 = WM_APP + 31;
 pub const WM_BAR_QUICK: u32 = WM_APP + 32;
 /// Shell-Test: Explorer beendet (wParam 1) oder nicht (0), siehe `shellmode::enter`.
 pub const WM_BAR_SHELL_STOPPED: u32 = WM_APP + 58;
+/// Kürzel, die sonst Explorer bedient (nur im Shell-Test): Win+D, Win+Pfeil
+/// (wParam = Richtung), Win+Shift+S.
+pub const WM_BAR_DESKTOP: u32 = WM_APP + 59;
+pub const WM_BAR_SNAP: u32 = WM_APP + 60;
+pub const WM_BAR_SNIP: u32 = WM_APP + 61;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -4940,6 +4945,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ensure_work_area(hwnd);
             0
         }
+        WM_BAR_DESKTOP => {
+            crate::winops::toggle_desktop();
+            0
+        }
+        WM_BAR_SNAP => {
+            if let Some(d) = crate::winops::Snap::from_wparam(wp) {
+                crate::winops::snap(d);
+            }
+            0
+        }
+        WM_BAR_SNIP => {
+            crate::winops::snip();
+            0
+        }
         WM_BAR_NOTIFICATIONS => {
             if crate::toasts::running() {
                 crate::toasts::toggle_list();
@@ -5375,6 +5394,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     });
                 }
                 Hit::TaskMgr => shell_open("taskmgr.exe", "", SW_SHOWNORMAL),
+                Hit::Desktop if crate::shellmode::active() => crate::winops::toggle_desktop(),
                 Hit::Desktop => send_keys(&[(VK_LWIN, false), (VK_KEY_D, false), (VK_KEY_D, true), (VK_LWIN, true)]),
                 Hit::Tray(i) => tray_click(hwnd, i, Click::Left),
                 Hit::Task(i) => {

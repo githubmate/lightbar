@@ -37,6 +37,7 @@ mod uia;
 mod usage;
 mod util;
 mod watchdog;
+mod winops;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};

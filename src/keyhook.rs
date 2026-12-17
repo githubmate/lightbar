@@ -31,6 +31,7 @@ const VK_KEY_A: u16 = b'A' as u16;
 const VK_KEY_N: u16 = b'N' as u16;
 const VK_KEY_T: u16 = b'T' as u16;
 const VK_KEY_B: u16 = b'B' as u16;
+const VK_KEY_D: u16 = b'D' as u16;
 
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
 static COMBO: AtomicBool = AtomicBool::new(false);
@@ -54,7 +55,9 @@ unsafe fn modifiers() -> (bool, bool, bool) {
 /// Win+Taste → (Zielfenster, Nachricht, wParam), `None` = an Windows durchlassen.
 unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usize)> {
     let a = action(vk, mods)?;
-    if a == Action::Notifications && !crate::shellmode::active() {
+    // Diese Kürzel bedient sonst Explorer; ohne ihn übernimmt Lightbar sie.
+    let shell_only = matches!(a, Action::Notifications | Action::Desktop | Action::Snap(_) | Action::Snip);
+    if shell_only && !crate::shellmode::active() {
         return None;
     }
     Some(match a {
@@ -62,6 +65,9 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::WinX => (bar::hwnd(), bar::WM_BAR_WINX, 0),
         Action::Quick => (bar::hwnd(), bar::WM_BAR_QUICK, 0),
         Action::Notifications => (bar::hwnd(), bar::WM_BAR_NOTIFICATIONS, 0),
+        Action::Desktop => (bar::hwnd(), bar::WM_BAR_DESKTOP, 0),
+        Action::Snap(d) => (bar::hwnd(), bar::WM_BAR_SNAP, d as usize),
+        Action::Snip => (bar::hwnd(), bar::WM_BAR_SNIP, 0),
         Action::FocusTasks => (bar::hwnd(), bar::WM_BAR_FOCUS, 0),
         Action::FocusTray => (bar::hwnd(), bar::WM_BAR_TRAYFOCUS, 0),
         Action::App(n) => (bar::hwnd(), bar::WM_BAR_NUM, n),
@@ -78,6 +84,10 @@ enum Action {
     Quick,
     /// Win+N: nur im Shell-Test (sonst bedient Explorer das Kürzel).
     Notifications,
+    /// Win+D, Win+Pfeil, Win+Shift+S: ebenfalls nur im Shell-Test.
+    Desktop,
+    Snap(crate::winops::Snap),
+    Snip,
     FocusTasks,
     FocusTray,
     App(usize),
@@ -103,8 +113,14 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             VK_KEY_N => Action::Notifications,
             VK_KEY_T => Action::FocusTasks,
             VK_KEY_B => Action::FocusTray,
+            VK_KEY_D => Action::Desktop,
+            VK_LEFT => Action::Snap(crate::winops::Snap::Left),
+            VK_RIGHT => Action::Snap(crate::winops::Snap::Right),
+            VK_UP => Action::Snap(crate::winops::Snap::Up),
+            VK_DOWN => Action::Snap(crate::winops::Snap::Down),
             _ => Action::App(nth?),
         }),
+        (true, false, false) if vk == VK_KEY_S => Some(Action::Snip),
         (true, false, false) => Some(Action::NewInstance(nth?)),
         (false, true, false) => Some(Action::LastWindow(nth?)),
         (false, false, true) => Some(Action::JumpList(nth?)),
@@ -282,8 +298,12 @@ mod tests {
         assert_eq!(action(VK_KEY_S, NONE), Some(Action::Search));
         assert_eq!(action(VK_KEY_T, NONE), Some(Action::FocusTasks));
         assert_eq!(action(VK_KEY_B, NONE), Some(Action::FocusTray));
-        // Win+Shift+S (Bildschirmausschnitt), Win+Strg+D, Win+E bleiben bei Windows.
-        assert_eq!(action(VK_KEY_S, SHIFT), None);
+        // Win+Shift+S und Win+D bedient Lightbar (nur im Shell-Test, siehe
+        // shortcut); Win+Strg+D, Win+E bleiben bei Windows.
+        assert_eq!(action(VK_KEY_S, SHIFT), Some(Action::Snip));
+        assert_eq!(action(VK_KEY_D, NONE), Some(Action::Desktop));
+        assert_eq!(action(VK_LEFT, NONE), Some(Action::Snap(crate::winops::Snap::Left)));
+        assert_eq!(action(VK_LEFT, CTRL), None);
         assert_eq!(action(b'D' as u16, CTRL), None);
         assert_eq!(action(b'E' as u16, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
