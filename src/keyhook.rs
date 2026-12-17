@@ -158,10 +158,26 @@ fn layout_hotkey(vk: u16, win: bool, shift: bool, ctrl: bool, alt: bool) -> bool
     (vk == VK_SPACE && win) || (is_shift && (alt || ctrl)) || ((is_alt || is_ctrl) && shift)
 }
 
+/// Bediente Kürzel aus simulierten Tasten (Gesten) – nur die ersten paar je
+/// Sitzung ins Log, und nur der Tastencode der Kombi, nichts Getipptes.
+static FOREIGN_LOGGED: AtomicU16 = AtomicU16::new(0);
+
+fn log_foreign(vk: u16) {
+    if FOREIGN_LOGGED.fetch_add(1, Ordering::Relaxed) < 5 {
+        crate::util::log(&format!("Kürzel aus simulierter Eingabe (Geste) bedient: vk=0x{vk:02X}"));
+    }
+}
+
 unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let k = &*(lp as *const KBDLLHOOKSTRUCT);
         let injected = k.flags & LLKHF_INJECTED != 0;
+        // Im Shell-Modus auch simulierte Tasten anderer Programme bedienen:
+        // Touchpad-Gesten (MyAsus, Synaptics, Elan) senden Win+Tab, Win+D,
+        // Win+Strg+Pfeil oder Alt+Tab – ohne Explorer nimmt die sonst niemand an.
+        // Unsere eigenen (INJECT_TAG) bleiben außen vor, sonst Schleifen.
+        let foreign = injected && k.dwExtraInfo != crate::util::INJECT_TAG;
+        let handle = !injected || (foreign && crate::shellmode::active());
         let down = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
         let vk = k.vkCode as u16;
         // Layout womöglich umgeschaltet: Die Leiste sieht gleich nach (statt
@@ -175,11 +191,14 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         }
         // Shell-Modus: Alt+Tab selbst bedienen (Windows' Ersatz ohne Explorer
         // zeigt nur Symbole in schwer nachvollziehbarer Reihenfolge).
-        if !injected && crate::shellmode::active() {
+        if handle && crate::shellmode::active() {
             let alt_held = k.flags & LLKHF_ALTDOWN != 0;
             let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;
             if vk == VK_TAB && alt_held && !ctrl && !win_physically_down() {
                 if down {
+                    if foreign {
+                        log_foreign(vk);
+                    }
                     ALT_TAB.store(true, Ordering::Relaxed);
                     let shift = GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0;
                     PostMessageW(bar::hwnd(), bar::WM_BAR_ALTTAB, shift as usize, 0);
@@ -200,7 +219,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 }
             }
         }
-        if !injected {
+        if handle {
             // Losgelassene Kombi-Taste (egal in welchem Zweig, auch nach der
             // Win-Taste): der nächste Druck zählt wieder als neuer.
             if !down {
@@ -252,6 +271,9 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Festhalten (Win+S gedrückt) würde sonst wiederholt umschalten.
                 // Geschluckt wird trotzdem jedes Ereignis.
                 if down && SWALLOWED_VK.swap(vk, Ordering::Relaxed) != vk {
+                    if foreign {
+                        log_foreign(vk);
+                    }
                     PostMessageW(target, msg, wp, 0);
                 }
                 SWALLOWED.store(true, Ordering::Relaxed);

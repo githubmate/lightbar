@@ -179,6 +179,10 @@ pub fn xy(lp: LPARAM) -> (i32, i32) {
     ((lp & 0xffff) as i16 as i32, ((lp >> 16) & 0xffff) as i16 as i32)
 }
 
+/// Kennzeichen in `dwExtraInfo` unserer eigenen simulierten Tasten, damit der
+/// Tastaturhook sie von denen anderer Programme (Touchpad-Gesten) unterscheidet.
+pub const INJECT_TAG: usize = 0x4C42_4152; // "LBAR"
+
 pub unsafe fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
     let inputs: Vec<INPUT> = keys
         .iter()
@@ -192,7 +196,7 @@ pub unsafe fn send_keys(keys: &[(VIRTUAL_KEY, bool)]) {
                     // Windows simulierte Kürzel wie Win+Tab nicht zuverlässig.
                     dwFlags: (if up { KEYEVENTF_KEYUP } else { 0 }) | if matches!(vk, VK_LWIN | VK_RWIN) { KEYEVENTF_EXTENDEDKEY } else { 0 },
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: INJECT_TAG,
                 },
             },
         })
