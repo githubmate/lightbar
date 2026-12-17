@@ -66,6 +66,8 @@ struct State {
     big: HFONT,
     icons: HFONT,
     osd_text: String,
+    /// Alt+Tab-Umschalter (kompakt, ohne Desktop-Leiste, nicht aktiviert).
+    switcher: bool,
 }
 
 thread_local! {
@@ -151,20 +153,26 @@ unsafe fn build() {
     }
     release_thumbs();
     let (work, dpi) = monitor_work();
+    let switcher = with(|s| s.switcher).unwrap_or(false);
     let (w, hgt) = (work.right - work.left, work.bottom - work.top);
     let windows: Vec<HWND> = crate::vdesk::visible_windows().into_iter().filter(|&t| t != h).collect();
     let pad = px(dpi, PAD);
     let title_h = px(dpi, TITLE_H);
-    let margin = px(dpi, MARGIN);
-    let strip_h = px(dpi, STRIP_H);
-    let gw = w - 2 * margin;
-    let gh = hgt - margin - strip_h;
+    // Umschalter: kleinere Miniaturen in einem Feld in der Mitte.
+    let (margin, strip_h, max_thumb) = if switcher { (px(dpi, 16), 0, px(dpi, 260)) } else { (px(dpi, MARGIN), px(dpi, STRIP_H), px(dpi, MAX_THUMB_W)) };
+    let mut gw = if switcher { w * 85 / 100 } else { w } - 2 * margin;
+    let mut gh = if switcher { hgt * 70 / 100 - 2 * margin } else { hgt - margin - strip_h };
     let n = windows.len();
     let chrome = title_h + 3 * pad;
     let cols = best_cols(n, gw, gh, chrome) as i32;
     let rows = n.div_ceil(cols.max(1) as usize).max(1) as i32;
-    let cell_w = (gw / cols.max(1)).min(px(dpi, MAX_THUMB_W) + 2 * pad);
+    let cell_w = (gw / cols.max(1)).min(max_thumb + 2 * pad);
     let cell_h = (gh / rows).min((cell_w - 2 * pad) * 10 / 16 + chrome);
+    if switcher {
+        // Feld genau so groß wie das Raster.
+        gw = cols.min(n.max(1) as i32) * cell_w;
+        gh = rows * cell_h;
+    }
     let max_tw = cell_w - 2 * pad;
     let max_th = (cell_h - chrome).max(px(dpi, 24));
     // Raster mittig, letzte Reihe ebenfalls mittig.
@@ -209,11 +217,11 @@ unsafe fn build() {
             }
         }
     }
-    // Desktop-Leiste unten, mittig.
-    let counts = crate::vdesk::windows_per_desktop();
+    // Desktop-Leiste unten, mittig (nicht im Umschalter).
+    let counts = if switcher { Vec::new() } else { crate::vdesk::windows_per_desktop() };
     let current = crate::vdesk::current();
     let (dw, dh, gap) = (px(dpi, DESK_W), px(dpi, DESK_H), px(dpi, DESK_GAP));
-    let can_add = counts.len() < crate::vdesk::MAX;
+    let can_add = !switcher && counts.len() < crate::vdesk::MAX;
     let total = counts.len() as i32 + can_add as i32;
     let sx = (w - (total * dw + (total - 1) * gap)) / 2;
     let sy = hgt - strip_h + (strip_h - dh) / 2;
@@ -233,7 +241,14 @@ unsafe fn build() {
         s.counts = counts;
         s.current = current;
     });
-    SetWindowPos(h, HWND_TOPMOST, work.left, work.top, w, hgt, SWP_SHOWWINDOW);
+    if switcher {
+        let (pw, ph) = (gw + 2 * margin, gh + 2 * margin);
+        let x = work.left + (w - pw) / 2;
+        let y = work.top + (hgt - ph) / 2;
+        SetWindowPos(h, HWND_TOPMOST, x, y, pw, ph, SWP_SHOWWINDOW | SWP_NOACTIVATE);
+    } else {
+        SetWindowPos(h, HWND_TOPMOST, work.left, work.top, w, hgt, SWP_SHOWWINDOW);
+    }
     with(|s| {
         for t in &s.tiles {
             if t.thumb == 0 {
@@ -259,7 +274,10 @@ pub unsafe fn toggle() {
         hide();
         return;
     }
-    with(|s| s.selected = 0);
+    with(|s| {
+        s.selected = 0;
+        s.switcher = false;
+    });
     build();
     let h = view();
     if !h.is_null() {
@@ -275,8 +293,50 @@ pub unsafe fn hide() {
     }
     KillTimer(h, TIMER_REBUILD);
     release_thumbs();
+    with(|s| s.switcher = false);
     if IsWindowVisible(h) != 0 {
         ShowWindow(h, SW_HIDE);
+    }
+}
+
+/// Alt+Tab (Shell-Modus, vom Tastaturhook): 0 = weiter, 1 = zurück,
+/// 2 = Alt losgelassen (gewähltes Fenster aktivieren), 3 = Esc (abbrechen).
+/// Reihenfolge wie bei Windows: zuletzt benutzte Fenster zuerst; beim
+/// ersten Druck ist das vorige Fenster gewählt.
+pub unsafe fn alt_tab(cmd: usize) {
+    match cmd {
+        0 | 1 if !visible() => {
+            with(|s| {
+                s.switcher = true;
+                s.selected = 0;
+            });
+            build();
+            let n = with(|s| s.tiles.len()).unwrap_or(0);
+            if n == 0 {
+                hide();
+                return;
+            }
+            with(|s| s.selected = if cmd == 0 { 1 % n } else { n - 1 });
+            InvalidateRect(view(), null(), 0);
+        }
+        0 | 1 => {
+            with(|s| {
+                let n = s.tiles.len().max(1);
+                s.selected = if cmd == 0 { (s.selected + 1) % n } else { (s.selected + n - 1) % n };
+            });
+            InvalidateRect(view(), null(), 0);
+        }
+        2 => {
+            if visible() && with(|s| s.switcher).unwrap_or(false) {
+                let i = with(|s| s.selected).unwrap_or(0);
+                activate(i);
+            }
+        }
+        _ => {
+            if with(|s| s.switcher).unwrap_or(false) {
+                hide();
+            }
+        }
     }
 }
 
@@ -470,6 +530,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_ERASEBKGND => 1,
+        // Der Umschalter bleibt inaktiv (die Tasten kommen über den Hook).
+        WM_MOUSEACTIVATE if with(|s| s.switcher).unwrap_or(false) => MA_NOACTIVATE as LRESULT,
         WM_ACTIVATE => {
             // Klick daneben oder anderes Fenster aktiv: schließen (nicht für
             // unsere eigenen Kontextmenüs, die die Aktivierung nicht ändern).
@@ -609,6 +671,7 @@ pub unsafe fn create(inst: HINSTANCE) {
             big: null_mut(),
             icons: null_mut(),
             osd_text: String::new(),
+            switcher: false,
         })
     });
     HWND_VIEW.store(h, Ordering::Relaxed);

@@ -35,6 +35,8 @@ const VK_KEY_B: u16 = b'B' as u16;
 const VK_KEY_D: u16 = b'D' as u16;
 
 static WIN_DOWN: AtomicBool = AtomicBool::new(false);
+/// Lightbars Alt+Tab-Umschalter ist offen (nur im Shell-Modus).
+static ALT_TAB: AtomicBool = AtomicBool::new(false);
 static COMBO: AtomicBool = AtomicBool::new(false);
 /// Eine Kombi-Taste wurde von uns geschluckt – Windows hat dann nur Win
 /// gesehen und würde beim Loslassen sein Startmenü öffnen.
@@ -169,6 +171,33 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let (shift, ctrl, alt) = modifiers();
             if layout_hotkey(vk, win_physically_down(), shift, ctrl, alt) {
                 PostMessageW(bar::hwnd(), bar::WM_BAR_KBD, 0, 0);
+            }
+        }
+        // Shell-Modus: Alt+Tab selbst bedienen (Windows' Ersatz ohne Explorer
+        // zeigt nur Symbole in schwer nachvollziehbarer Reihenfolge).
+        if !injected && crate::shellmode::active() {
+            let alt_held = k.flags & LLKHF_ALTDOWN != 0;
+            let ctrl = GetAsyncKeyState(VK_CONTROL as i32) as u16 & 0x8000 != 0;
+            if vk == VK_TAB && alt_held && !ctrl && !win_physically_down() {
+                if down {
+                    ALT_TAB.store(true, Ordering::Relaxed);
+                    let shift = GetAsyncKeyState(VK_SHIFT as i32) as u16 & 0x8000 != 0;
+                    PostMessageW(bar::hwnd(), bar::WM_BAR_ALTTAB, shift as usize, 0);
+                }
+                return 1;
+            }
+            if ALT_TAB.load(Ordering::Relaxed) {
+                if down && vk == VK_ESCAPE {
+                    ALT_TAB.store(false, Ordering::Relaxed);
+                    PostMessageW(bar::hwnd(), bar::WM_BAR_ALTTAB, 3, 0);
+                    return 1;
+                }
+                if !down && matches!(vk, VK_MENU | VK_LMENU | VK_RMENU) {
+                    ALT_TAB.store(false, Ordering::Relaxed);
+                    // Sonst öffnete das Loslassen von Alt die Menüleiste der App.
+                    send_keys(&[(VK_MASK, false), (VK_MASK, true)]);
+                    PostMessageW(bar::hwnd(), bar::WM_BAR_ALTTAB, 2, 0);
+                }
             }
         }
         if !injected {

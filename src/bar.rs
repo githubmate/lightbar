@@ -115,6 +115,8 @@ pub const WM_BAR_SNIP: u32 = WM_APP + 61;
 /// 0 neu, 1 zurück, 2 weiter, 3 schließen, 4/5 aktives Fenster zurück/weiter.
 pub const WM_BAR_TASKVIEW: u32 = WM_APP + 62;
 pub const WM_BAR_VDESK: u32 = WM_APP + 63;
+/// Alt+Tab-Umschalter (wParam siehe `taskview::alt_tab`).
+pub const WM_BAR_ALTTAB: u32 = WM_APP + 64;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -4967,6 +4969,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_SNIP => {
             crate::winops::snip();
+            0
+        }
+        WM_BAR_ALTTAB => {
+            crate::taskview::alt_tab(wp);
             0
         }
         WM_BAR_TASKVIEW => {
