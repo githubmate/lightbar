@@ -31,7 +31,9 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Explorers "Explorer beenden" (WM_USER + 436 an Shell_TrayWnd).
 const WM_EXIT_EXPLORER: u32 = 0x5B4;
 /// So lange darf Explorer zum Beenden brauchen (auf dem Testgerät > 10 s).
-const EXIT_WAIT_MS: u32 = 60_000;
+const EXIT_WAIT_MS: u32 = 15_000;
+/// Nach dem Beenden-Zwang noch so lange auf das Prozessende warten.
+const KILL_WAIT_MS: u32 = 5_000;
 
 /// Beim Start: Testmodus aus Argument oder Umgebung übernehmen. Die
 /// Umgebungsvariable wird danach entfernt; `child_env` setzt sie gezielt.
@@ -209,7 +211,7 @@ pub unsafe fn enter(ours: HWND) -> bool {
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(ex, &mut pid);
-    let proc = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    let proc = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid);
     if proc.is_null() || PostMessageW(ex, WM_EXIT_EXPLORER, 0, 0) == 0 {
         log(&format!("Shell-Test: Explorer ließ sich nicht beenden (Fehler {})", GetLastError()));
         if !proc.is_null() {
@@ -222,7 +224,15 @@ pub unsafe fn enter(ours: HWND) -> bool {
     let (proc, bar) = (proc as isize, ours as isize);
     std::thread::spawn(move || unsafe {
         let t = std::time::Instant::now();
-        let done = WaitForSingleObject(proc as HANDLE, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+        let mut done = WaitForSingleObject(proc as HANDLE, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+        // Explorer hängt (z. B. an einem offenen Fehlerdialog) und endet nicht
+        // regulär: im Testmodus erzwingen, mit Exit-Code 0, damit Winlogon ihn
+        // nicht als abgestürzt neu startet. Lightbars Ende startet ihn wieder.
+        if !done {
+            let killed = TerminateProcess(proc as HANDLE, 0) != 0;
+            done = killed && WaitForSingleObject(proc as HANDLE, KILL_WAIT_MS) == WAIT_OBJECT_0;
+            log(&format!("Shell-Test: Explorer endete nicht regulär – erzwungen: {done}"));
+        }
         CloseHandle(proc as HANDLE);
         log(&format!("Shell-Test: Explorer beendet: {done} (nach {} ms)", t.elapsed().as_millis()));
         PostMessageW(bar as HWND, crate::bar::WM_BAR_SHELL_STOPPED, done as usize, 0);

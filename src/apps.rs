@@ -115,6 +115,13 @@ pub fn launch(id: &str) {
                 return;
             }
         }
+        // Ohne Explorer-Shell öffnen beide Rückfallwege nur einen Fehlerdialog
+        // "Klasse nicht registriert" in einem neuen explorer.exe – der hält
+        // dann auch das Beenden von Explorer auf.
+        if crate::shellmode::active() {
+            crate::util::log("App-Start: Store-App ohne Explorer nicht startbar");
+            return;
+        }
         crate::util::log("App-Start: kein direkter Weg, über die Shell");
         if !crate::util::open_parsing(&format!("shell:AppsFolder\\{id}"), "open") {
             shell_open("explorer.exe", &format!("shell:AppsFolder\\{id}"), SW_SHOWNORMAL)
