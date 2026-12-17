@@ -91,8 +91,9 @@ pub fn visible() -> bool {
 /// Spalten für `n` Kacheln im Raster `w` × `h`, so dass die Miniaturen (16:10)
 /// am größten werden (rein, testbar).
 fn best_cols(n: usize, w: i32, h: i32, chrome_h: i32) -> usize {
+    let n = n.max(1);
     let mut best = (1, 0.0f32);
-    for cols in 1..=n.max(1) {
+    for cols in 1..=n {
         let rows = n.div_ceil(cols);
         let cw = (w / cols as i32) as f32;
         let ch = (h / rows as i32 - chrome_h).max(1) as f32;
