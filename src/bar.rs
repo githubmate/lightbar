@@ -104,6 +104,8 @@ pub unsafe fn schedule_rehide() {
 pub const WM_BAR_WINX: u32 = WM_APP + 30;
 pub const WM_BAR_NUM: u32 = WM_APP + 31;
 pub const WM_BAR_QUICK: u32 = WM_APP + 32;
+/// Shell-Test: Explorer beendet (wParam 1) oder nicht (0), siehe `shellmode::enter`.
+pub const WM_BAR_SHELL_STOPPED: u32 = WM_APP + 58;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_INVOKE: u32 = WM_APP + 34;
@@ -4739,6 +4741,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_WINX => {
             menus::winx(hwnd);
+            0
+        }
+        WM_BAR_SHELL_STOPPED => {
+            if !crate::shellmode::on_stopped(hwnd, wp != 0) {
+                crate::shell::takeover();
+            }
+            // Ohne Explorer reserviert niemand sonst den Platz der Leiste.
+            ensure_work_area(hwnd);
             0
         }
         WM_BAR_NOTIFICATIONS => {

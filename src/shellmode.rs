@@ -30,8 +30,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Explorers "Explorer beenden" (WM_USER + 436 an Shell_TrayWnd).
 const WM_EXIT_EXPLORER: u32 = 0x5B4;
-/// So lange darf Explorer zum Beenden brauchen.
-const EXIT_WAIT_MS: u32 = 10_000;
+/// So lange darf Explorer zum Beenden brauchen (auf dem Testgerät > 10 s).
+const EXIT_WAIT_MS: u32 = 60_000;
 
 /// Beim Start: Testmodus aus Argument oder Umgebung übernehmen. Die
 /// Umgebungsvariable wird danach entfernt; `child_env` setzt sie gezielt.
@@ -84,33 +84,6 @@ unsafe fn process_name(pid: u32) -> Option<String> {
     }
     let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
     Some(path.rsplit('\\').next().unwrap_or(&path).to_string())
-}
-
-/// Explorers Shell regulär beenden und darauf warten (kein Abfragen im Takt:
-/// Warten auf das Prozess-Handle). `true`, wenn danach keine Explorer-Shell
-/// mehr läuft – auch, wenn schon keine lief (Neustart durch den Wächter).
-pub unsafe fn stop_explorer(ours: HWND) -> bool {
-    let ex = explorer_tray(ours);
-    if ex.is_null() {
-        return true;
-    }
-    let mut pid = 0u32;
-    GetWindowThreadProcessId(ex, &mut pid);
-    let proc = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
-    if PostMessageW(ex, WM_EXIT_EXPLORER, 0, 0) == 0 {
-        if !proc.is_null() {
-            CloseHandle(proc);
-        }
-        log(&format!("Shell-Test: Explorer ließ sich nicht beenden (Fehler {})", GetLastError()));
-        return false;
-    }
-    let done = !proc.is_null() && WaitForSingleObject(proc, EXIT_WAIT_MS) == WAIT_OBJECT_0;
-    if !proc.is_null() {
-        CloseHandle(proc);
-    }
-    let gone = done || explorer_tray(ours).is_null();
-    log(&format!("Shell-Test: Explorer beendet: {gone}"));
-    gone
 }
 
 /// Explorer als Shell starten, falls keine Explorer-Shell läuft.
@@ -179,15 +152,55 @@ pub unsafe fn ensure_experience_host() {
     }
 }
 
-/// Nach dem Anlegen der Leiste: Explorer beenden, Toast-Host sicherstellen,
-/// Tray-Programme ihre Symbole bei uns anmelden lassen. `false`, wenn
-/// Explorer nicht endete – dann läuft Lightbar wie gewohnt daneben weiter.
+/// Nach dem Anlegen der Leiste: Explorers Shell regulär beenden. Gewartet
+/// wird auf einem eigenen Thread (auf das Prozess-Handle, kein Abfragen im
+/// Takt), damit die Leiste bedienbar bleibt – Explorer braucht dafür auf dem
+/// Testgerät mehr als 10 s. Das Ergebnis kommt als `bar::WM_BAR_SHELL_STOPPED`
+/// (wParam 1 = Explorer beendet). `false`: Explorer ließ sich nicht einmal
+/// bitten – dann läuft Lightbar wie gewohnt daneben.
 pub unsafe fn enter(ours: HWND) -> bool {
-    if !stop_explorer(ours) {
+    let ex = explorer_tray(ours);
+    if ex.is_null() {
+        // Neustart durch den Wächter: Explorer ist schon weg.
+        finish_enter();
+        return true;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(ex, &mut pid);
+    let proc = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+    if proc.is_null() || PostMessageW(ex, WM_EXIT_EXPLORER, 0, 0) == 0 {
+        log(&format!("Shell-Test: Explorer ließ sich nicht beenden (Fehler {})", GetLastError()));
+        if !proc.is_null() {
+            CloseHandle(proc);
+        }
         ACTIVE.store(false, Ordering::Relaxed);
         return false;
     }
+    log("Shell-Test: Explorer wird beendet …");
+    let (proc, bar) = (proc as isize, ours as isize);
+    std::thread::spawn(move || unsafe {
+        let t = std::time::Instant::now();
+        let done = WaitForSingleObject(proc as HANDLE, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+        CloseHandle(proc as HANDLE);
+        log(&format!("Shell-Test: Explorer beendet: {done} (nach {} ms)", t.elapsed().as_millis()));
+        PostMessageW(bar as HWND, crate::bar::WM_BAR_SHELL_STOPPED, done as usize, 0);
+    });
+    true
+}
+
+/// Aus der Leiste, wenn `WM_BAR_SHELL_STOPPED` kommt. `false`: Explorer läuft
+/// noch – der Aufrufer übernimmt dann wie gewohnt (verstecken).
+pub unsafe fn on_stopped(ours: HWND, done: bool) -> bool {
+    if !done && !explorer_tray(ours).is_null() {
+        log("Shell-Test: Explorer endet nicht – Lightbar läuft neben Explorer weiter");
+        ACTIVE.store(false, Ordering::Relaxed);
+        return false;
+    }
+    finish_enter();
+    true
+}
+
+unsafe fn finish_enter() {
     ensure_experience_host();
     crate::shell::announce_tray();
-    true
 }
