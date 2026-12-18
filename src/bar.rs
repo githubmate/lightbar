@@ -1816,6 +1816,7 @@ unsafe fn bar_menu(hwnd: HWND) {
     screens.push(Item::Sep);
     screens.push(Item::Check(19, t!("Auf weiteren Bildschirmen anzeigen", "Show on additional displays"), crate::display::new_monitors()));
     let secondary = hwnd != self::hwnd();
+    let awake_end = crate::awake::end_label();
     let last = if secondary { Item::Cmd(20, t!("Auf diesem Bildschirm ausblenden", "Hide on this display")) } else { Item::Cmd(3, t!("Lightbar beenden", "Quit Lightbar")) };
     let mut items = vec![
         Item::Cmd(1, t!("Task-Manager", "Task Manager")),
@@ -1847,6 +1848,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
         Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
+        crate::awake::menu(&awake_end),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
         Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
         Item::Sub(t!("Bildschirme", "Displays"), screens),
@@ -1912,6 +1914,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         30 => crate::shortcuts::edit(),
         33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
         34 => crate::welcome::edit(),
+        n if crate::awake::command(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);
@@ -5397,6 +5400,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             crate::workspace::after_resume();
             0
         }
+        WM_TIMER if wp == crate::awake::TIMER => {
+            crate::awake::check();
+            0
+        }
         WM_TIMER if wp == TIMER_AUDIO => {
             KillTimer(hwnd, TIMER_AUDIO);
             update_status(hwnd);
@@ -5415,6 +5422,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     // Bildschirme meist wieder da sind, und später noch einmal.
                     SetTimer(hwnd, TIMER_WAKE_1, 4_000, None);
                     SetTimer(hwnd, TIMER_WAKE_2, 15_000, None);
+                    // Befristetes Wachhalten kann während des Standbys abgelaufen sein.
+                    crate::awake::check();
                 }
                 if hwnd == self::hwnd() && wp as u32 == PBT_APMSUSPEND {
                     crate::workspace::on_suspend();
@@ -5864,6 +5873,7 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
     schedule_clock(hwnd);
     SetTimer(hwnd, TIMER_MEM, MEM_POLL_MS, None);
     SetTimer(hwnd, TIMER_SLOW, 30_000, None);
+    crate::awake::restore();
     status::watch(hwnd);
     install_win_events();
     migrate_pins_on_start();

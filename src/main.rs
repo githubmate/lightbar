@@ -12,6 +12,7 @@ mod ai_tools;
 mod anim;
 mod apps;
 mod audio;
+mod awake;
 mod bar;
 mod calendar;
 mod clockfmt;
