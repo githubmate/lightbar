@@ -77,6 +77,27 @@ jobs:
           name: lightbar-arm64
           path: target/aarch64-pc-windows-msvc/release/lightbar.exe
 
+      # Generative background: time, memory and GDI objects of every pattern
+      # with the real GDI backend on ARM64, plus small preview images.
+      - name: Background engine benchmark
+        if: matrix.profile == 'release'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'bg-bench'
+          $exe = Resolve-Path "target/$env:TARGET/release/lightbar.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList '--bg-bench', "`"$dir`"" -Wait -PassThru
+          "exit code: $($p.ExitCode)"
+          Get-Content (Join-Path $dir 'bench.txt')
+
+      - name: Upload benchmark
+        if: matrix.profile == 'release'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: bg-bench
+          path: ${{ runner.temp }}/bg-bench
+
   # Known-vulnerability scan of Cargo.lock (platform independent).
   audit:
     runs-on: ubuntu-latest

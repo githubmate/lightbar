@@ -18,6 +18,7 @@ mod clockfmt;
 mod chat;
 mod destlist;
 mod display;
+mod genbg;
 mod jumplist;
 mod kbd;
 mod keyhook;
@@ -99,6 +100,15 @@ fn main() {
         std::env::remove_var(shell::MARKER);
         // --shell-test (auch für Wächter und Neustarts, siehe `shellmode`).
         shellmode::init();
+        // Messung des generativen Hintergrunds (ohne Fenster): Zeiten, Speicher,
+        // GDI-Objekte und Vorschaubilder nach <ordner>\bench.txt.
+        if std::env::args().nth(1).as_deref() == Some("--bg-bench") {
+            let dir = std::env::args().nth(2).map(std::path::PathBuf::from).or_else(|| util::data_dir().map(|d| d.join("bg-bench")));
+            if let Some(dir) = dir {
+                genbg::bench::run(&dir);
+            }
+            return;
+        }
         // Diagnose: Index-Suche ohne Oberfläche, Ergebnis nach %APPDATA%\Lightbar\search-test.txt.
         if std::env::args().nth(1).as_deref() == Some("--search-test") {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);

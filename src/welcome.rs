@@ -11,6 +11,9 @@
 //!
 //! Eine geänderte Datei wirkt sofort (Änderungsdatum wird im Sekundentakt
 //! geprüft) und zeigt den Text auch nach dem Ausblenden wieder.
+//!
+//! Unter dem Text liegt der generative Hintergrund (`genbg`); ist er aus,
+//! bleibt der Grund schwarz. Das Fenster bleibt dann auch ohne Text stehen.
 
 use std::cell::RefCell;
 use std::mem::zeroed;
@@ -22,10 +25,9 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::util::{fill, font_face, log, paint_buffered, register_class, w16};
+use crate::util::{font_face, log, register_class, w16};
 
 const TIMER_TICK: usize = 1;
-const BACKGROUND: COLORREF = 0x000000;
 const TITLE_COLOR: COLORREF = 0xFFFFFF;
 const BODY_COLOR: COLORREF = 0xB4B4B4;
 
@@ -117,11 +119,14 @@ fn load() -> Option<Welcome> {
 }
 
 struct State {
+    hwnd: HWND,
     welcome: Option<Welcome>,
     stamp: Option<SystemTime>,
     shown: Instant,
     /// Zuletzt gezeichneter Text (Titel, Rest) – nur bei Änderung neu zeichnen.
     drawn: (String, String),
+    /// Wo der Text zuletzt stand: Bei neuer Uhrzeit nur dieser Teil neu.
+    text_rect: RECT,
 }
 
 thread_local! {
@@ -158,12 +163,26 @@ pub unsafe fn show() {
     }
     let welcome = load();
     let on = welcome.is_some();
-    STATE.with(|s| *s.borrow_mut() = Some(State { welcome, stamp: stamp(), shown: Instant::now(), drawn: Default::default() }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { hwnd, welcome, stamp: stamp(), shown: Instant::now(), drawn: Default::default(), text_rect: zeroed() }));
+    // Neues Bild für diese Sitzung (Anmeldung bzw. Start des Shell-Modus).
+    crate::genbg::start(hwnd);
     place(hwnd);
-    if on {
+    if on || crate::genbg::active() {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     SetTimer(hwnd, TIMER_TICK, 1000, None);
+}
+
+/// Text gerade sichtbar (vorhanden und nicht abgelaufen)?
+fn text_on(s: &State) -> bool {
+    s.welcome.as_ref().is_some_and(|w| w.seconds == 0 || s.shown.elapsed().as_secs() < w.seconds as u64)
+}
+
+/// Nach einer Änderung am Hintergrund (Menü): Sichtbarkeit prüfen, neu zeichnen.
+pub unsafe fn refresh() {
+    let Some(hwnd) = STATE.with(|s| s.borrow().as_ref().map(|s| s.hwnd)) else { return };
+    tick(hwnd);
+    InvalidateRect(hwnd, null(), 0);
 }
 
 /// Sekundentakt: Datei geändert, Uhrzeit weiter, Zeit zum Ausblenden?
@@ -181,14 +200,15 @@ unsafe fn tick(hwnd: HWND) {
         s.drawn = Default::default();
         true
     });
-    let (on, redraw) = STATE.with(|s| {
+    let (on, redraw, area) = STATE.with(|s| {
         let s = s.borrow();
-        let Some(s) = s.as_ref() else { return (false, false) };
-        let Some(w) = &s.welcome else { return (false, false) };
-        let on = w.seconds == 0 || s.shown.elapsed().as_secs() < w.seconds as u64;
-        (on, on && current_text(w) != s.drawn)
+        let Some(s) = s.as_ref() else { return (false, false, zeroed()) };
+        let on = text_on(s);
+        let want = if on { s.welcome.as_ref().map(|w| current_text(w)).unwrap_or_default() } else { Default::default() };
+        (on, want != s.drawn, s.text_rect)
     });
-    if !on {
+    let backdrop = crate::genbg::active();
+    if !on && !backdrop {
         if IsWindowVisible(hwnd) != 0 {
             ShowWindow(hwnd, SW_HIDE);
         }
@@ -198,53 +218,72 @@ unsafe fn tick(hwnd: HWND) {
         place(hwnd);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     } else if redraw {
-        InvalidateRect(hwnd, null(), 0);
+        // Nur der Textbereich (neue Uhrzeit, Text abgelaufen): Der Hintergrund
+        // darunter wird nur in diesem Ausschnitt neu gezeichnet.
+        let r = RECT { left: area.left - 8, top: area.top - 8, right: area.right + 8, bottom: area.bottom + 8 };
+        InvalidateRect(hwnd, if area.right > area.left { &r } else { null() }, 0);
     }
 }
 
 unsafe fn paint(hwnd: HWND) {
-    let text = STATE.with(|s| s.borrow().as_ref().and_then(|s| s.welcome.as_ref().map(|w| current_text(w))));
-    paint_buffered(hwnd, |dc, w, h| {
-        fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BACKGROUND);
+    let text = STATE.with(|s| s.borrow().as_ref().filter(|s| text_on(s)).and_then(|s| s.welcome.as_ref().map(|w| current_text(w))));
+    // Ruhezone hinter dem Text, solange es einen gibt – auch nach dem
+    // Ausblenden, damit ein Neuzeichnen nur des Textbereichs nahtlos passt.
+    let calm = STATE.with(|s| s.borrow().as_ref().is_some_and(|s| s.welcome.is_some()));
+    let (title_color, body_color) = crate::genbg::text_colors().unwrap_or((TITLE_COLOR, BODY_COLOR));
+    let mut rc: RECT = zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let (w, h) = (rc.right, rc.bottom);
+    let (big, small) = font_sizes(w, h);
+    // Mittig im Arbeitsbereich (ohne Leiste); das Fenster liegt bei 0,0.
+    let mut area: RECT = zeroed();
+    if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as _, 0) == 0 || area.right <= area.left || area.bottom <= area.top {
+        area = RECT { left: 0, top: 0, right: w, bottom: h };
+    }
+    let margin = (area.right - area.left) / 20;
+    let (left, right) = (area.left + margin, area.right - margin);
+    let title_font = font_face(96, big, FW_LIGHT, "Segoe UI");
+    let body_font = font_face(96, small, FW_NORMAL, "Segoe UI");
+    // Lage des Texts, beim ersten Band berechnet (der Hintergrund wird in
+    // Bändern gezeichnet, der Text in jedem Band darüber).
+    let mut layout: Option<(i32, i32, i32, i32)> = None;
+    let mut overlay = |dc: HDC| {
         let Some((title, body)) = &text else { return };
-        let (big, small) = font_sizes(w, h);
-        // Mittig im Arbeitsbereich (ohne Leiste); das Fenster liegt bei 0,0.
-        let mut area: RECT = zeroed();
-        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut area as *mut RECT as _, 0) == 0 || area.right <= area.left || area.bottom <= area.top {
-            area = RECT { left: 0, top: 0, right: w, bottom: h };
-        }
-        let margin = (area.right - area.left) / 20;
-        let (left, right) = (area.left + margin, area.right - margin);
-        let title_font = font_face(96, big, FW_LIGHT, "Segoe UI");
-        let body_font = font_face(96, small, FW_NORMAL, "Segoe UI");
-        let measure = |s: &str, font: HFONT| -> i32 {
-            if s.is_empty() {
-                return 0;
-            }
-            let ws = w16(s);
-            let mut r = RECT { left, top: 0, right, bottom: 0 };
-            let old = SelectObject(dc, font);
-            DrawTextW(dc, ws.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
-            SelectObject(dc, old);
-            r.bottom - r.top
-        };
-        let th = measure(title, title_font);
-        let bh = measure(body, body_font);
-        let gap = if bh > 0 { small } else { 0 };
-        let top = area.top + ((area.bottom - area.top) - (th + gap + bh)) / 2;
+        let (top, th, gap, bh) = *layout.get_or_insert_with(|| {
+            let measure = |s: &str, font: HFONT| -> i32 {
+                if s.is_empty() {
+                    return 0;
+                }
+                let ws = w16(s);
+                let mut r = RECT { left, top: 0, right, bottom: 0 };
+                let old = SelectObject(dc, font);
+                DrawTextW(dc, ws.as_ptr(), -1, &mut r, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+                SelectObject(dc, old);
+                r.bottom - r.top
+            };
+            let th = measure(title, title_font);
+            let bh = measure(body, body_font);
+            let gap = if bh > 0 { small } else { 0 };
+            (area.top + ((area.bottom - area.top) - (th + gap + bh)) / 2, th, gap, bh)
+        });
         let flags = DT_CENTER | DT_WORDBREAK;
-        crate::util::text(dc, title, &RECT { left, top, right, bottom: top + th }, title_font, TITLE_COLOR, flags);
+        crate::util::text(dc, title, &RECT { left, top, right, bottom: top + th }, title_font, title_color, flags);
         if bh > 0 {
             let y = top + th + gap;
-            crate::util::text(dc, body, &RECT { left, top: y, right, bottom: y + bh }, body_font, BODY_COLOR, flags);
+            crate::util::text(dc, body, &RECT { left, top: y, right, bottom: y + bh }, body_font, body_color, flags);
         }
-        DeleteObject(title_font);
-        DeleteObject(body_font);
-    });
+    };
+    crate::genbg::paint(hwnd, 0, calm, &mut overlay);
+    DeleteObject(title_font);
+    DeleteObject(body_font);
+    let text_rect = layout.map(|(top, th, gap, bh)| RECT { left, top, right, bottom: top + th + gap + bh }).unwrap_or(zeroed());
     let drawn = text.unwrap_or_default();
     STATE.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
             s.drawn = drawn;
+            if text_rect.bottom > text_rect.top {
+                s.text_rect = text_rect;
+            }
         }
     });
 }
@@ -270,6 +309,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
             place(hwnd);
+            if msg == WM_DISPLAYCHANGE {
+                crate::genbg::on_display_change();
+            }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
