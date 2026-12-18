@@ -484,6 +484,85 @@ fn broken() -> String {
     }
 }
 
+/// Server-Adresse → (https?, Rechner, Port, Pfad von `v1/chat/completions`).
+fn endpoint(url: &str) -> (bool, &str, u16, String) {
+    let (secure, rest) = match url.split_once("://") {
+        Some(("http", r)) => (false, r),
+        Some((_, r)) => (true, r),
+        None => (true, url),
+    };
+    let (hostport, prefix) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
+    let (host, port) = match hostport.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse().unwrap_or(if secure { 443 } else { 80 })),
+        None => (hostport, if secure { 443 } else { 80 }),
+    };
+    let path = format!("/{}{}v1/chat/completions", prefix, if prefix.is_empty() || prefix.ends_with('/') { "" } else { "/" });
+    (secure, host, port, path)
+}
+
+/// Eine einzelne Anfrage ohne Verlauf, Werkzeuge und Streaming (Advanced
+/// Paste): Anweisung + Text → Antworttext. Blockiert – nur auf einem
+/// kurzlebigen Arbeits-Thread aufrufen. Berührt den Chat im Startmenü nicht.
+pub fn complete(instruction: &str, text: &str) -> Result<String, String> {
+    let cfg = config().ok_or_else(|| t!("KI ist nicht eingerichtet", "AI is not set up").to_string())?;
+    let body = json!({
+        "model": cfg.model,
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": "You transform clipboard text. Follow the instruction exactly and reply with only the resulting text: no explanations, no quotes, no code fences unless the instruction asks for code."},
+            {"role": "user", "content": format!("Instruction: {instruction}\n\nText:\n{text}")},
+        ],
+    })
+    .to_string();
+    let (secure, host, port, path) = endpoint(&cfg.url);
+    unsafe {
+        let session = Handle(WinHttpOpen(w16("Lightbar").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0));
+        if session.0.is_null() {
+            return Err(t!("WinHTTP nicht verfügbar", "WinHTTP not available").into());
+        }
+        WinHttpSetTimeouts(session.0, 10_000, 10_000, 30_000, 120_000);
+        let conn = Handle(WinHttpConnect(session.0, w16(host).as_ptr(), port, 0));
+        if conn.0.is_null() {
+            return Err(tf!("{host} nicht erreichbar", "{host} not reachable"));
+        }
+        let req = Handle(WinHttpOpenRequest(conn.0, w16("POST").as_ptr(), w16(&path).as_ptr(), null(), null(), null(), if secure { WINHTTP_FLAG_SECURE } else { 0 }));
+        if req.0.is_null() {
+            return Err(t!("Anfrage nicht möglich", "Request not possible").into());
+        }
+        let headers = format!("Content-Type: application/json\r\n{}", if cfg.key.is_empty() { String::new() } else { format!("Authorization: Bearer {}\r\n", cfg.key) });
+        let h = w16(&headers);
+        if WinHttpSendRequest(req.0, h.as_ptr(), (h.len() - 1) as u32, body.as_ptr() as _, body.len() as u32, body.len() as u32, 0) == 0
+            || WinHttpReceiveResponse(req.0, null_mut()) == 0
+        {
+            return Err(tf!("{host} nicht erreichbar", "{host} not reachable"));
+        }
+        let mut status: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, null(), &mut status as *mut _ as _, &mut size, null_mut());
+        let raw = read_rest(req.0, 4 * 1024 * 1024);
+        if status != 200 {
+            return Err(match body_error(&raw) {
+                Some(e) => tf!("Server antwortet mit HTTP {status}: {e}", "Server responded with HTTP {status}: {e}"),
+                None => tf!("Server antwortet mit HTTP {status}", "Server responded with HTTP {status}"),
+            });
+        }
+        completion_text(&raw).ok_or_else(|| body_error(&raw).unwrap_or_else(|| t!("Leere Antwort", "Empty answer").into()))
+    }
+}
+
+/// Text aus einer Antwort ohne Streaming; Denkblöcke (`<think>…</think>`)
+/// am Anfang fallen weg.
+fn completion_text(raw: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(raw).ok()?;
+    let s = v["choices"][0]["message"]["content"].as_str()?;
+    let s = match s.trim_start().strip_prefix("<think>").and_then(|r| r.split_once("</think>")) {
+        Some((_, rest)) => rest,
+        None => s,
+    };
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.to_string())
+}
+
 struct Handle(*mut core::ffi::c_void);
 
 impl Drop for Handle {
@@ -497,17 +576,7 @@ impl Drop for Handle {
 /// POST mit Streaming-Antwort (Server-Sent Events) lesen. Text geht laufend
 /// in die Antwort, Werkzeug-Aufrufe kommen gesammelt zurück.
 unsafe fn stream(cfg: &Config, body: &str, gen: u64, notify: &dyn Fn()) -> Result<Turn, String> {
-    let (secure, rest) = match cfg.url.split_once("://") {
-        Some(("http", r)) => (false, r),
-        Some((_, r)) => (true, r),
-        None => (true, cfg.url.as_str()),
-    };
-    let (hostport, prefix) = rest.split_once('/').map_or((rest, ""), |(h, p)| (h, p));
-    let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse().unwrap_or(if secure { 443 } else { 80 })),
-        None => (hostport, if secure { 443 } else { 80 }),
-    };
-    let path = format!("/{}{}v1/chat/completions", prefix, if prefix.is_empty() || prefix.ends_with('/') { "" } else { "/" });
+    let (secure, host, port, path) = endpoint(&cfg.url);
 
     let session = Handle(WinHttpOpen(w16("Lightbar").as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0));
     if session.0.is_null() {
@@ -821,6 +890,14 @@ mod tests {
         let v = json!({ "choices": [{ "delta": { "content": "lo" } }] });
         apply_delta(&mut t, &v);
         assert_eq!(t.content, "Hallo");
+    }
+
+    #[test]
+    fn completion_text_skips_thinking() {
+        assert_eq!(completion_text(br#"{"choices":[{"message":{"content":"<think>hm</think>\n Hallo "}}]}"#), Some("Hallo".into()));
+        assert_eq!(completion_text(br#"{"choices":[{"message":{"content":"ok"}}]}"#), Some("ok".into()));
+        assert_eq!(completion_text(br#"{"choices":[{"message":{"content":"  "}}]}"#), None);
+        assert_eq!(endpoint("http://h:8080/x"), (false, "h", 8080, "/x/v1/chat/completions".to_string()));
     }
 
     #[test]

@@ -122,6 +122,8 @@ pub const WM_BAR_VDESK: u32 = WM_APP + 63;
 pub const WM_BAR_ALTTAB: u32 = WM_APP + 64;
 /// Lautstärketaste im Shell-Modus: wParam 0 stumm, 1 leiser, 2 lauter.
 pub const WM_BAR_VOLUME: u32 = WM_APP + 65;
+/// Advanced Paste (Win+Shift+V, Win+Strg+Alt+V): wParam = paste::MENU/PLAIN/AI_DONE.
+pub const WM_BAR_PASTE: u32 = WM_APP + 96;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -5091,6 +5093,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_SNIP => {
             crate::winops::snip();
+            0
+        }
+        WM_BAR_PASTE => {
+            crate::paste::handle(wp, lp);
             0
         }
         WM_BAR_VOLUME => {

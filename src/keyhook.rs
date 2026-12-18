@@ -71,6 +71,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::Desktop => (bar::hwnd(), bar::WM_BAR_DESKTOP, 0),
         Action::Snap(d) => (bar::hwnd(), bar::WM_BAR_SNAP, d as usize),
         Action::Snip => (bar::hwnd(), bar::WM_BAR_SNIP, 0),
+        Action::Paste(wp) => (bar::hwnd(), bar::WM_BAR_PASTE, wp),
         Action::TaskView => (bar::hwnd(), bar::WM_BAR_TASKVIEW, 0),
         Action::VDesk(op) => (bar::hwnd(), bar::WM_BAR_VDESK, op),
         Action::FocusTasks => (bar::hwnd(), bar::WM_BAR_FOCUS, 0),
@@ -93,6 +94,8 @@ enum Action {
     Desktop,
     Snap(crate::winops::Snap),
     Snip,
+    /// Advanced Paste: Win+Shift+V (Menü) bzw. Win+Strg+Alt+V (reiner Text).
+    Paste(usize),
     /// Win+Tab und Win+Strg+D/←/→/F4 (eigene Desktops), nur im Shell-Test.
     /// VDesk: 0 neu, 1 zurück, 2 weiter, 3 schließen, 4/5 Fenster zurück/weiter.
     TaskView,
@@ -126,6 +129,8 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::SnapUp => Action::Snap(Snap::Up),
             N::SnapDown => Action::Snap(Snap::Down),
             N::Snip => Action::Snip,
+            N::AdvancedPaste => Action::Paste(crate::paste::MENU),
+            N::PastePlain => Action::Paste(crate::paste::PLAIN),
             N::TaskView => Action::TaskView,
             N::DesktopNew => Action::VDesk(0),
             N::DesktopPrev => Action::VDesk(1),
@@ -277,7 +282,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Alt allein gedrückt und wieder losgelassen öffnet in vielen Apps
                 // die Menüleiste – die geschluckte Zahl dazwischen sieht die App
                 // nicht. Eine unbelegte Taste dazwischen verhindert das.
-                if down && msg == bar::WM_BAR_NUM_JUMP {
+                if down && (msg == bar::WM_BAR_NUM_JUMP || (msg == bar::WM_BAR_PASTE && modifiers().2)) {
                     send_keys(&[(VK_MASK, false), (VK_MASK, true)]);
                 }
                 // Nur beim ersten Druck auslösen: Tastenwiederholung beim
@@ -386,6 +391,9 @@ mod tests {
         // Win+Shift+S und Win+D bedient Lightbar (nur im Shell-Test, siehe
         // shortcut); Win+Strg+D, Win+E bleiben bei Windows.
         assert_eq!(action(VK_KEY_S, SHIFT), Some(Action::Snip));
+        assert_eq!(action(b'V' as u16, SHIFT), Some(Action::Paste(crate::paste::MENU)));
+        assert_eq!(action(b'V' as u16, (false, true, true)), Some(Action::Paste(crate::paste::PLAIN)));
+        assert_eq!(action(b'V' as u16, NONE), None);
         assert_eq!(action(VK_KEY_D, NONE), Some(Action::Desktop));
         assert_eq!(action(VK_LEFT, NONE), Some(Action::Snap(crate::winops::Snap::Left)));
         assert_eq!(action(VK_LEFT, CTRL), Some(Action::VDesk(1)));

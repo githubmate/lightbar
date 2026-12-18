@@ -23,6 +23,7 @@ mod kbd;
 mod keyhook;
 mod menus;
 mod preview;
+mod paste;
 mod quick;
 mod settings;
 mod shell;
