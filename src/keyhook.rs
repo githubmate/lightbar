@@ -79,6 +79,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::NewInstance(n) => (bar::hwnd(), bar::WM_BAR_NUM_NEW, n),
         Action::LastWindow(n) => (bar::hwnd(), bar::WM_BAR_NUM_LAST, n),
         Action::JumpList(n) => (bar::hwnd(), bar::WM_BAR_NUM_JUMP, n),
+        Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
     })
 }
 
@@ -103,6 +104,8 @@ enum Action {
     NewInstance(usize),
     LastWindow(usize),
     JumpList(usize),
+    /// Win+Strg+Shift+T: Crop and Lock (`crop`), auch ohne Shell-Modus.
+    Crop,
 }
 
 /// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
@@ -133,6 +136,7 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::DesktopClose => Action::VDesk(3),
             N::MovePrev => Action::VDesk(4),
             N::MoveNext => Action::VDesk(5),
+            N::CropLock => Action::Crop,
         });
     }
     let nth = match vk {
@@ -396,5 +400,6 @@ mod tests {
         assert_eq!(action(VK_RIGHT, (true, true, false)), Some(Action::VDesk(5)));
         assert_eq!(action(b'E' as u16, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
+        assert_eq!(action(VK_KEY_T, (true, true, false)), Some(Action::Crop));
     }
 }

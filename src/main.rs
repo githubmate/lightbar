@@ -15,6 +15,7 @@ mod audio;
 mod bar;
 mod calendar;
 mod clockfmt;
+mod crop;
 mod chat;
 mod destlist;
 mod display;
