@@ -44,6 +44,7 @@ mod vdesk;
 mod watchdog;
 mod welcome;
 mod winops;
+mod winstyle;
 mod workspace;
 
 use std::mem::zeroed;
@@ -259,6 +260,8 @@ fn main() {
         calendar::create(inst);
         tray::create_overflow(inst);
         keyhook::spawn();
+        // Vollbildmodus und Fensterrahmen (nur wenn eingestellt).
+        winstyle::startup();
         // Shell-Test: Explorer beenden statt verstecken (keine Registry-Änderung).
         // Endet Explorer nicht, läuft Lightbar wie gewohnt daneben.
         if !(shellmode::active() && shellmode::enter(bar::hwnd())) {
