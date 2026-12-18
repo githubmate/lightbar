@@ -301,4 +301,6 @@ unsafe fn finish_enter() {
     // lässt er sich ohne Explorer nicht, siehe Test-Protokolle).
     log(&format!("Shell-Test: ShellExperienceHost läuft: {}", running_in_session(EXPERIENCE_HOST_EXE)));
     crate::shell::announce_tray();
+    // Schwarzer Bildschirm ohne Explorer: zeigen, dass Lightbar bereit ist.
+    crate::welcome::show();
 }
