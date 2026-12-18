@@ -149,6 +149,15 @@ const WM_BAR_AUTOHIDE: u32 = WM_APP + 55;
 /// Hervorhebung der Tray-Icons in der Registry geändert (`tray::watch_promoted`).
 const WM_BAR_TRAYPREFS: u32 = WM_APP + 54;
 const USAGE_W: i32 = 236;
+/// Senkrechte Leiste: Usage erst ab dieser Länge (logische Pixel), damit die
+/// Apps auf kleinen Bildschirmen nicht hinter "…" verschwinden.
+const USAGE_MIN_LEN_V: i32 = 600;
+
+/// Höhe des Usage-Blocks in der senkrechten Leiste: zwei Dienste mit je
+/// zwei Textzeilen und einem Balken.
+const fn usage_h_v(m: &Metrics) -> i32 {
+    2 * (m.font * 8 / 3 + 10)
+}
 const TASKMGR_W: i32 = 40;
 const VK_KEY_D: VIRTUAL_KEY = 0x44;
 
@@ -930,7 +939,11 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let tray_rows = |shown: usize| (shown as i32 + chevron_needed(shown) as i32 + cols - 1) / cols;
     // Eingabesprache als eigene Zeile über den Status-Symbolen.
     let kbd = if i.primary && i.kbd { row(status.top - px(dpi, 4) - px(dpi, m.kbd_h_v), px(dpi, m.kbd_h_v)) } else { RECT { top: status.top, bottom: status.top, ..empty } };
-    let tray_top = |shown: usize| kbd.top - px(dpi, 4) - tray_rows(shown) * cell;
+    // Claude/Codex-Usage als kompakter Block darüber (je Dienst Name, Prozent,
+    // Balken) – nur auf der Hauptleiste und wenn die Spalte lang genug ist.
+    let usage_h = if i.primary && i.usage && len >= px(dpi, USAGE_MIN_LEN_V) { px(dpi, usage_h_v(&m)) } else { 0 };
+    let usage = if usage_h > 0 { row(kbd.top - px(dpi, 4) - usage_h, usage_h) } else { RECT { top: kbd.top, bottom: kbd.top, ..empty } };
+    let tray_top = |shown: usize| usage.top - px(dpi, 4) - tray_rows(shown) * cell;
 
     let top_end = if i.primary { px(dpi, 8) + px(dpi, TASKMGR_W) } else { 0 };
     // Start, dann Suche (als Symbol) und Aufgabenansicht, wenn eingeschaltet.
@@ -994,7 +1007,7 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let first = chevron.is_some() as i32;
     let tray = (0..shown as i32).map(|n| at(first + n)).collect();
     let taskmgr = if i.primary { row(px(dpi, 8), px(dpi, TASKMGR_W)) } else { empty };
-    Layout { usage: empty, show_usage: false, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
+    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
 }
 
 /// Schriftfamilie der Leiste: die gewählte, sonst (nicht installiert)
@@ -3389,6 +3402,49 @@ unsafe fn draw_taskmgr(dc: HDC, r: &RECT, dpi: u32, hover: f32, icon: HICON, loa
 
 /// Unten links: je Zeile Claude/Codex mit Balken fürs 5-Stunden-Fenster,
 /// daneben 5h- und Wochen-Prozent.
+/// Usage in der senkrechten Leiste: je Dienst der Name, darunter der Stand
+/// des 5-Stunden-Fensters in Prozent und ein Balken. Die Woche steht im Tooltip.
+unsafe fn draw_usage_v(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
+    if hover > 0.01 {
+        round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
+    }
+    let u = crate::usage::current().unwrap_or_default();
+    let s = crate::settings::get();
+    let rows: Vec<_> = [("Claude", &u.claude, u.claude_paused_until, s.usage_claude), ("Codex", &u.codex, u.codex_paused_until, s.usage_codex)].into_iter().filter(|r| r.3).collect();
+    let n = rows.len().max(1) as i32;
+    let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    let h = r.bottom - r.top;
+    for (i, (name, res, paused, _)) in rows.into_iter().enumerate() {
+        let i = i as i32;
+        let cell = RECT { left: r.left + px(dpi, 2), right: r.right - px(dpi, 2), top: r.top + h * i / n, bottom: r.top + h * (i + 1) / n };
+        // Zwei Zeilen und der Balken, mittig in der Zelle.
+        let track_h = px(dpi, 4);
+        let line = (cell.bottom - cell.top - track_h - px(dpi, 4)) / 2;
+        let name_r = RECT { bottom: cell.top + line, ..cell };
+        let value_r = RECT { top: name_r.bottom, bottom: name_r.bottom + line, ..cell };
+        text(dc, name, &name_r, font, SUBTEXT, center);
+        let five = match res {
+            Some(Ok(l)) => l.five_hour.map(|w| w.used),
+            _ => None,
+        };
+        let (value, color) = match res {
+            Some(Ok(_)) => (five.map(|p| format!("{:.0} %", p)).unwrap_or_else(|| "–".into()), TEXT),
+            _ if paused > 0 => (clock_of(paused), DIM),
+            Some(Err(_)) => ("–".into(), DIM),
+            None => ("…".into(), DIM),
+        };
+        text(dc, &value, &value_r, font, color, center);
+        let track = RECT { left: cell.left + px(dpi, 6), right: cell.right - px(dpi, 6), top: value_r.bottom + px(dpi, 2), bottom: value_r.bottom + px(dpi, 2) + track_h };
+        round(dc, &track, rgb(64, 64, 64), px(dpi, 4));
+        if let Some(p) = five {
+            let w = ((track.right - track.left) as f32 * (p / 100.0).clamp(0.0, 1.0)) as i32;
+            if w > 0 {
+                round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, level_color(p), px(dpi, 4));
+            }
+        }
+    }
+}
+
 unsafe fn draw_usage(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
     if hover > 0.01 {
         round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
@@ -4956,7 +5012,9 @@ unsafe fn paint(hwnd: HWND) {
         let k = if crate::calendar::visible() { 1.0 } else { hv("clock") };
         draw_clock(dc, &l.clock, dpi, &fonts, k);
 
-        if l.show_usage {
+        if l.show_usage && crate::display::edge().vertical() {
+            draw_usage_v(dc, &l.usage, dpi, font, hv("usage"));
+        } else if l.show_usage {
             draw_usage(dc, &l.usage, dpi, font, hv("usage"));
         }
         if l.taskmgr.right > l.taskmgr.left {
@@ -6470,12 +6528,13 @@ mod vertical_tests {
                                 let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, battery_pct: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage: true, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
                                 let l = layout(&i);
                                 let ctx = format!("len={length} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} top={align_left}");
-                                let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop)];
+                                let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop), ("usage", l.usage)];
                                 all.extend(l.tasks.iter().map(|r| ("task", *r)));
                                 all.extend(l.tray.iter().map(|r| ("tray", *r)));
                                 all.extend(l.chevron.iter().map(|r| ("chevron", *r)));
                                 all.extend(l.more.iter().map(|r| ("more", *r)));
-                                assert!(!l.show_usage, "Usage in senkrechter Leiste: {ctx}");
+                                // Usage nur auf der Hauptleiste, ab der Mindestlänge.
+                                assert_eq!(l.show_usage, primary && length >= px(dpi, USAGE_MIN_LEN_V), "Usage: {ctx}");
                                 for (name, r) in &all {
                                     if r.right > r.left && r.bottom > r.top {
                                         assert!(r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= length, "{name} außerhalb: {ctx}");
