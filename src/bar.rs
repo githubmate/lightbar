@@ -1819,13 +1819,7 @@ unsafe fn bar_menu(hwnd: HWND) {
     let last = if secondary { Item::Cmd(20, t!("Auf diesem Bildschirm ausblenden", "Hide on this display")) } else { Item::Cmd(3, t!("Lightbar beenden", "Quit Lightbar")) };
     let mut items = vec![
         Item::Cmd(1, t!("Task-Manager", "Task Manager")),
-        // Die Einstellungen-App startet ohne Explorer nicht (Shell-Modus), und die
-        // Systemsteuerung hat keine Taskleisten-Seite: dann ausgegraut mit Hinweis.
-        if crate::shellmode::active() {
-            Item::Label(t!("Taskleisteneinstellungen (braucht Explorer)", "Taskbar settings (needs Explorer)"))
-        } else {
-            Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings"))
-        },
+        Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
         Item::Sep,
         Item::Sub(
             t!("Startsymbol", "Start button"),
@@ -1869,6 +1863,9 @@ unsafe fn bar_menu(hwnd: HWND) {
     ];
     // Willkommenstext gibt es nur im Shell-Modus (schwarzer Hintergrund ohne Explorer).
     if crate::shellmode::active() {
+        // Die Einstellungen-App startet ohne Explorer nicht, und die
+        // Systemsteuerung hat keine Taskleisten-Seite: Eintrag weglassen.
+        items.retain(|it| !matches!(it, Item::Cmd(2, _)));
         if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {
             items.insert(i + 1, Item::Cmd(34, t!("Willkommenstext anpassen …", "Customize welcome text…")));
             items.insert(i + 2, crate::genbg::menu(&s));
