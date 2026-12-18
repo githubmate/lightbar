@@ -122,6 +122,8 @@ pub const WM_BAR_VDESK: u32 = WM_APP + 63;
 pub const WM_BAR_ALTTAB: u32 = WM_APP + 64;
 /// Lautstärketaste im Shell-Modus: wParam 0 stumm, 1 leiser, 2 lauter.
 pub const WM_BAR_VOLUME: u32 = WM_APP + 65;
+/// Text Extractor (Win+Shift+T): wParam 0 = starten, sonst Ergebnis des OCR-Threads (textext::DONE_*), lParam = Zeichen.
+pub const WM_BAR_TEXTEXT: u32 = WM_APP + 72;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -5091,6 +5093,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_SNIP => {
             crate::winops::snip();
+            0
+        }
+        WM_BAR_TEXTEXT => {
+            if wp == 0 {
+                crate::textext::start();
+            } else {
+                crate::textext::done(wp, lp);
+            }
             0
         }
         WM_BAR_VOLUME => {
