@@ -45,6 +45,7 @@ mod watchdog;
 mod welcome;
 mod winops;
 mod workspace;
+mod zones;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};

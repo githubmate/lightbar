@@ -36,6 +36,8 @@ pub enum Named {
     DesktopClose,
     MovePrev,
     MoveNext,
+    ZonePrev,
+    ZoneNext,
 }
 
 /// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
@@ -59,6 +61,8 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("desktop_close", Named::DesktopClose, "Win+Ctrl+F4", "Close desktop (shell mode)"),
     ("move_window_prev", Named::MovePrev, "Win+Ctrl+Shift+Left", "Move window to previous desktop (shell mode)"),
     ("move_window_next", Named::MoveNext, "Win+Ctrl+Shift+Right", "Move window to next desktop (shell mode)"),
+    ("zone_prev", Named::ZonePrev, "Win+Alt+Left", "Move window to previous zone (window zones)"),
+    ("zone_next", Named::ZoneNext, "Win+Alt+Right", "Move window to next zone (window zones)"),
 ];
 
 /// (Taste, Zusatztasten) → Aktion.
