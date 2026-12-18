@@ -9,7 +9,7 @@ use super::patterns::{self, Category, Ctx};
 use super::scene::{Field, Glow, Scene};
 use super::seed::{Noise, Rng};
 
-/// Alles, was ein Bild festlegt – 16 Byte, das Einzige, was gespeichert wird.
+/// Alles, was ein Bild festlegt – 24 Byte, das Einzige, was gespeichert wird.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
     pub seed: u64,

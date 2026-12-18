@@ -12,7 +12,7 @@
 //! - `store`     – Sitzungsspeicher (nur Seed und Auswahl)
 //! - dieses Modul – Einstellungen, Fenster je Bildschirm, optionale Animation
 //!
-//! Speicher: Dauerhaft gehalten werden nur `Spec` (16 Byte) und die Liste der
+//! Speicher: Dauerhaft gehalten werden nur `Spec` (24 Byte) und die Liste der
 //! Fenster. Beim Zeichnen entstehen kurz die Szene (je nach Komplexität
 //! ~10–700 KB) und ein Bandpuffer (≤ 1 MB, Sparmodus 128 KB); beides ist
 //! danach wieder frei. Kein Vollbild-Bitmap, kein Bild-Cache, kein Decoder.
