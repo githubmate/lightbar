@@ -1817,53 +1817,57 @@ unsafe fn bar_menu(hwnd: HWND) {
     screens.push(Item::Check(19, t!("Auf weiteren Bildschirmen anzeigen", "Show on additional displays"), crate::display::new_monitors()));
     let secondary = hwnd != self::hwnd();
     let last = if secondary { Item::Cmd(20, t!("Auf diesem Bildschirm ausblenden", "Hide on this display")) } else { Item::Cmd(3, t!("Lightbar beenden", "Quit Lightbar")) };
-    let id = menus::popup(
-        hwnd,
-        &[
-            Item::Cmd(1, t!("Task-Manager", "Task Manager")),
-            Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
-            Item::Sep,
-            Item::Sub(
-                t!("Startsymbol", "Start button"),
-                vec![
-                    Item::Check(16, "Orb", s.start_logo == StartLogo::Orb),
-                    Item::Check(17, t!("Windows-Logo", "Windows logo"), s.start_logo == StartLogo::Windows),
-                    Item::Check(21, "Tux", s.start_logo == StartLogo::Tux),
-                ],
-            ),
-            Item::Sub(t!("Startmenü", "Start menu"), vec![Item::Check(22, t!("Profilbild anzeigen", "Show profile picture"), s.start_avatar)]),
-            Item::Sub(t!("Größe", "Size"), size_items(&s)),
-            Item::Sub(t!("Transparenz", "Transparency"), transparency_items(&s)),
-            Item::Sub(t!("Uhr", "Clock"), clock_items(&s)),
-            Item::Check(23, t!("Suche anzeigen", "Show search"), s.taskbar_search && crate::display::search_mode() > 0),
-            Item::Check(24, t!("Aufgabenansicht anzeigen", "Show Task view"), crate::display::task_view_button()),
-            Item::Check(29, t!("Automatisch ausblenden", "Auto-hide"), autohide_on()),
-            // Mit nur einem Tastaturlayout zeigt die Leiste (wie Windows) nichts an –
-            // dann ausgegraut mit Hinweis statt eines Schalters ohne Wirkung.
-            if crate::kbd::poll().is_some() {
-                Item::Check(28, t!("Eingabesprache anzeigen", "Show input language"), s.input_lang)
-            } else {
-                Item::Label(t!("Eingabesprache anzeigen (nur ein Tastaturlayout)", "Show input language (only one keyboard layout)"))
-            },
-            Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
-            Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
-            Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
-            Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
-            Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
-            Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
-            Item::Sub(t!("Bildschirme", "Displays"), screens),
-            Item::Sub(
-                t!("Sprache", "Language"),
-                vec![
-                    Item::Check(25, t!("Automatisch (Windows)", "Automatic (Windows)"), s.language == LangSetting::Auto),
-                    Item::Check(26, "Deutsch", s.language == LangSetting::De),
-                    Item::Check(27, "English", s.language == LangSetting::En),
-                ],
-            ),
-            Item::Sep,
-            last,
-        ],
-    );
+    let mut items = vec![
+        Item::Cmd(1, t!("Task-Manager", "Task Manager")),
+        Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
+        Item::Sep,
+        Item::Sub(
+            t!("Startsymbol", "Start button"),
+            vec![
+                Item::Check(16, "Orb", s.start_logo == StartLogo::Orb),
+                Item::Check(17, t!("Windows-Logo", "Windows logo"), s.start_logo == StartLogo::Windows),
+                Item::Check(21, "Tux", s.start_logo == StartLogo::Tux),
+            ],
+        ),
+        Item::Sub(t!("Startmenü", "Start menu"), vec![Item::Check(22, t!("Profilbild anzeigen", "Show profile picture"), s.start_avatar)]),
+        Item::Sub(t!("Größe", "Size"), size_items(&s)),
+        Item::Sub(t!("Transparenz", "Transparency"), transparency_items(&s)),
+        Item::Sub(t!("Uhr", "Clock"), clock_items(&s)),
+        Item::Check(23, t!("Suche anzeigen", "Show search"), s.taskbar_search && crate::display::search_mode() > 0),
+        Item::Check(24, t!("Aufgabenansicht anzeigen", "Show Task view"), crate::display::task_view_button()),
+        Item::Check(29, t!("Automatisch ausblenden", "Auto-hide"), autohide_on()),
+        // Mit nur einem Tastaturlayout zeigt die Leiste (wie Windows) nichts an –
+        // dann ausgegraut mit Hinweis statt eines Schalters ohne Wirkung.
+        if crate::kbd::poll().is_some() {
+            Item::Check(28, t!("Eingabesprache anzeigen", "Show input language"), s.input_lang)
+        } else {
+            Item::Label(t!("Eingabesprache anzeigen (nur ein Tastaturlayout)", "Show input language (only one keyboard layout)"))
+        },
+        Item::Check(15, t!("Claude/Codex-Usage anzeigen", "Show Claude/Codex usage"), s.show_usage),
+        Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
+        Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
+        Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
+        Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
+        Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
+        Item::Sub(t!("Bildschirme", "Displays"), screens),
+        Item::Sub(
+            t!("Sprache", "Language"),
+            vec![
+                Item::Check(25, t!("Automatisch (Windows)", "Automatic (Windows)"), s.language == LangSetting::Auto),
+                Item::Check(26, "Deutsch", s.language == LangSetting::De),
+                Item::Check(27, "English", s.language == LangSetting::En),
+            ],
+        ),
+        Item::Sep,
+        last,
+    ];
+    // Willkommenstext gibt es nur im Shell-Modus (schwarzer Hintergrund ohne Explorer).
+    if crate::shellmode::active() {
+        if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {
+            items.insert(i + 1, Item::Cmd(34, t!("Willkommenstext anpassen …", "Customize welcome text…")));
+        }
+    }
+    let id = menus::popup(hwnd, &items);
     match id {
         1 => shell_open("taskmgr.exe", "", SW_SHOWNORMAL),
         // Auch die Auswahl der sichtbaren Tray-Icons: wir lesen dieselbe Einstellung.
@@ -1907,6 +1911,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         18 => crate::settings::update(|s| s.presentation = !s.presentation),
         30 => crate::shortcuts::edit(),
         33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
+        34 => crate::welcome::edit(),
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);

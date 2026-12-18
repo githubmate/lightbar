@@ -42,6 +42,7 @@ mod usage;
 mod util;
 mod vdesk;
 mod watchdog;
+mod welcome;
 mod winops;
 mod workspace;
 
