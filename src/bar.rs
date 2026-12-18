@@ -1819,7 +1819,13 @@ unsafe fn bar_menu(hwnd: HWND) {
     let last = if secondary { Item::Cmd(20, t!("Auf diesem Bildschirm ausblenden", "Hide on this display")) } else { Item::Cmd(3, t!("Lightbar beenden", "Quit Lightbar")) };
     let mut items = vec![
         Item::Cmd(1, t!("Task-Manager", "Task Manager")),
-        Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
+        // Die Einstellungen-App startet ohne Explorer nicht (Shell-Modus), und die
+        // Systemsteuerung hat keine Taskleisten-Seite: dann ausgegraut mit Hinweis.
+        if crate::shellmode::active() {
+            Item::Label(t!("Taskleisteneinstellungen (braucht Explorer)", "Taskbar settings (needs Explorer)"))
+        } else {
+            Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings"))
+        },
         Item::Sep,
         Item::Sub(
             t!("Startsymbol", "Start button"),
