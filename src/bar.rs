@@ -126,6 +126,8 @@ pub const WM_BAR_VOLUME: u32 = WM_APP + 65;
 pub const WM_BAR_TEXTEXT: u32 = WM_APP + 72;
 /// Win+Alt+←/→: aktives Fenster in die vorige (wParam 0) / nächste (1) Fensterzone.
 pub const WM_BAR_ZONE: u32 = WM_APP + 80;
+/// Advanced Paste (Win+Shift+V, Win+Strg+Alt+V): wParam = paste::MENU/PLAIN/AI_DONE.
+pub const WM_BAR_PASTE: u32 = WM_APP + 96;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -5121,6 +5123,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         crate::crop::WM_BAR_CROP => {
             crate::crop::start();
+            0
+        }
+        WM_BAR_PASTE => {
+            crate::paste::handle(wp, lp);
             0
         }
         WM_BAR_VOLUME => {
