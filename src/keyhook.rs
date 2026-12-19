@@ -75,6 +75,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::Paste(wp) => (bar::hwnd(), bar::WM_BAR_PASTE, wp),
         Action::TaskView => (bar::hwnd(), bar::WM_BAR_TASKVIEW, 0),
         Action::VDesk(op) => (bar::hwnd(), bar::WM_BAR_VDESK, op),
+        Action::Fullscreen => (bar::hwnd(), bar::WM_BAR_FULLSCREEN, 0),
         Action::FocusTasks => (bar::hwnd(), bar::WM_BAR_FOCUS, 0),
         Action::FocusTray => (bar::hwnd(), bar::WM_BAR_TRAYFOCUS, 0),
         Action::App(n) => (bar::hwnd(), bar::WM_BAR_NUM, n),
@@ -105,6 +106,8 @@ enum Action {
     /// VDesk: 0 neu, 1 zurück, 2 weiter, 3 schließen, 4/5 Fenster zurück/weiter.
     TaskView,
     VDesk(usize),
+    /// Aktives Fenster ins Vollbild ohne Titelleiste und zurück.
+    Fullscreen,
     FocusTasks,
     FocusTray,
     App(usize),
@@ -151,6 +154,7 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::CropLock => Action::Crop,
             N::ZonePrev => Action::Zone(false),
             N::ZoneNext => Action::Zone(true),
+            N::Fullscreen => Action::Fullscreen,
         });
     }
     let nth = match vk {

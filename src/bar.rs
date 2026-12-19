@@ -128,6 +128,8 @@ pub const WM_BAR_TEXTEXT: u32 = WM_APP + 72;
 pub const WM_BAR_ZONE: u32 = WM_APP + 80;
 /// Advanced Paste (Win+Shift+V, Win+Strg+Alt+V): wParam = paste::MENU/PLAIN/AI_DONE.
 pub const WM_BAR_PASTE: u32 = WM_APP + 96;
+/// Vollbild für das aktive Fenster an/aus (Win+Shift+F).
+pub const WM_BAR_FULLSCREEN: u32 = WM_APP + 110;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -153,6 +155,15 @@ const WM_BAR_AUTOHIDE: u32 = WM_APP + 55;
 /// Hervorhebung der Tray-Icons in der Registry geändert (`tray::watch_promoted`).
 const WM_BAR_TRAYPREFS: u32 = WM_APP + 54;
 const USAGE_W: i32 = 236;
+/// Senkrechte Leiste: Usage erst ab dieser Länge (logische Pixel), damit die
+/// Apps auf kleinen Bildschirmen nicht hinter "…" verschwinden.
+const USAGE_MIN_LEN_V: i32 = 600;
+
+/// Höhe des Usage-Blocks in der senkrechten Leiste: zwei Dienste mit je
+/// zwei Textzeilen und einem Balken.
+const fn usage_h_v(m: &Metrics) -> i32 {
+    2 * (m.font * 8 / 3 + 10)
+}
 const TASKMGR_W: i32 = 40;
 const VK_KEY_D: VIRTUAL_KEY = 0x44;
 
@@ -934,7 +945,11 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let tray_rows = |shown: usize| (shown as i32 + chevron_needed(shown) as i32 + cols - 1) / cols;
     // Eingabesprache als eigene Zeile über den Status-Symbolen.
     let kbd = if i.primary && i.kbd { row(status.top - px(dpi, 4) - px(dpi, m.kbd_h_v), px(dpi, m.kbd_h_v)) } else { RECT { top: status.top, bottom: status.top, ..empty } };
-    let tray_top = |shown: usize| kbd.top - px(dpi, 4) - tray_rows(shown) * cell;
+    // Claude/Codex-Usage als kompakter Block darüber (je Dienst Name, Prozent,
+    // Balken) – nur auf der Hauptleiste und wenn die Spalte lang genug ist.
+    let usage_h = if i.primary && i.usage && len >= px(dpi, USAGE_MIN_LEN_V) { px(dpi, usage_h_v(&m)) } else { 0 };
+    let usage = if usage_h > 0 { row(kbd.top - px(dpi, 4) - usage_h, usage_h) } else { RECT { top: kbd.top, bottom: kbd.top, ..empty } };
+    let tray_top = |shown: usize| usage.top - px(dpi, 4) - tray_rows(shown) * cell;
 
     let top_end = if i.primary { px(dpi, 8) + px(dpi, TASKMGR_W) } else { 0 };
     // Start, dann Suche (als Symbol) und Aufgabenansicht, wenn eingeschaltet.
@@ -998,7 +1013,7 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let first = chevron.is_some() as i32;
     let tray = (0..shown as i32).map(|n| at(first + n)).collect();
     let taskmgr = if i.primary { row(px(dpi, 8), px(dpi, TASKMGR_W)) } else { empty };
-    Layout { usage: empty, show_usage: false, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
+    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
 }
 
 /// Schriftfamilie der Leiste: die gewählte, sonst (nicht installiert)
@@ -1009,7 +1024,17 @@ fn text_face(f: crate::settings::BarFont) -> &'static str {
 
 /// Schrift der Uhr: Familie und Größe der Leiste, Uhrzeit ggf. fett.
 fn clock_font(s: &crate::settings::Settings, size: BarSize) -> crate::clockfmt::Font {
-    crate::clockfmt::Font { face: text_face(s.bar_font), size: metrics(size).font, bold: s.clock_bold }
+    let m = metrics(size);
+    crate::clockfmt::Font { face: text_face(s.bar_font), size: scaled_font(&m, m.font, s.font_scale), bold: s.clock_bold }
+}
+
+/// Schriftgröße mit der eingestellten Textgröße (Prozent). Höchstens so groß,
+/// dass die zweizeilige Uhr noch in Schaltfläche und Uhrzeile passt; kleiner
+/// als eingestellt wird sie nur, wenn man selbst weniger als 100 % wählt.
+fn scaled_font(m: &Metrics, size: i32, percent: u16) -> i32 {
+    let want = (size * percent as i32 + 50) / 100;
+    let fits = m.btn_h.min(m.clock_h_v) * 3 / 8;
+    want.min(fits.max(size))
 }
 
 /// Was die Uhr zeigt (Anzeige, eigenes Format, Sekunden); senkrecht ohne Jahr.
@@ -1837,7 +1862,9 @@ unsafe fn bar_menu(hwnd: HWND) {
             ],
         ),
         Item::Sub(t!("Startmenü", "Start menu"), vec![Item::Check(22, t!("Profilbild anzeigen", "Show profile picture"), s.start_avatar)]),
+        Item::Sub(t!("Position", "Position"), edge_items(&s)),
         Item::Sub(t!("Größe", "Size"), size_items(&s)),
+        Item::Sub(t!("Textgröße", "Text size"), font_scale_items(&s)),
         Item::Sub(t!("Transparenz", "Transparency"), transparency_items(&s)),
         Item::Sub(t!("Uhr", "Clock"), clock_items(&s)),
         Item::Check(23, t!("Suche anzeigen", "Show search"), s.taskbar_search && crate::display::search_mode() > 0),
@@ -1855,6 +1882,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
         crate::awake::menu(&awake_end),
+        Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
         Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
         crate::zones::menu(),
@@ -1886,6 +1914,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         // Auch die Auswahl der sichtbaren Tray-Icons: wir lesen dieselbe Einstellung.
         2 => shell_open("ms-settings:taskbar", "", SW_SHOWNORMAL),
         n if style_item(n) => {}
+        n if layout_item(n) => {}
         16 => crate::settings::update(|s| s.start_logo = StartLogo::Orb),
         17 => crate::settings::update(|s| s.start_logo = StartLogo::Windows),
         21 => crate::settings::update(|s| s.start_logo = StartLogo::Tux),
@@ -2472,6 +2501,94 @@ const ID_FONT: usize = 110; // 110–114: Schriftart (Index in BarFont::ALL)
 const ID_SIZE: usize = 120; // 120 Automatisch, 121–124: feste Größen
 const ID_TRANSPARENCY: usize = 130; // 130–135: Stufen aus TRANSPARENCY_LEVELS
 const TRANSPARENCY_LEVELS: [u8; 6] = [0, 10, 20, 30, 40, 50];
+const ID_EDGE: usize = 140; // 140–144: BarEdge::ALL
+const ID_FONT_SCALE: usize = 145; // 145–150: settings::FONT_SCALES
+const ID_FULLSCREEN_ALL: usize = 151;
+const ID_CORNERS: usize = 152; // 152–155: WindowCorners::ALL
+const ID_BORDER: usize = 156; // 156–158: FrameColor::BORDER
+const ID_TITLE: usize = 159; // 159–161: FrameColor::TITLE
+
+/// Untermenü "Position": wie Windows oder eine feste Kante.
+fn edge_items(s: &crate::settings::Settings) -> Vec<Item<'static>> {
+    use crate::settings::BarEdge;
+    let label = |e: BarEdge| match e {
+        BarEdge::Auto => t!("Automatisch (Windows)", "Automatic (Windows)"),
+        BarEdge::Bottom => t!("Unten", "Bottom"),
+        BarEdge::Top => t!("Oben", "Top"),
+        BarEdge::Left => t!("Links", "Left"),
+        BarEdge::Right => t!("Rechts", "Right"),
+    };
+    let mut items: Vec<Item> = BarEdge::ALL.iter().enumerate().map(|(n, &e)| Item::Check(ID_EDGE + n, label(e), s.bar_edge == e)).collect();
+    items.insert(1, Item::Sep);
+    items
+}
+
+fn font_scale_items(s: &crate::settings::Settings) -> Vec<Item<'static>> {
+    const LABELS: [&str; 6] = ["80 %", "90 %", "100 %", "110 %", "125 %", "150 %"];
+    crate::settings::FONT_SCALES.iter().enumerate().map(|(n, &p)| Item::Check(ID_FONT_SCALE + n, LABELS[n], s.font_scale == p)).collect()
+}
+
+/// Untermenü "Fenster": Vollbildmodus, Ecken, Rahmen und Titelleiste der App-Fenster.
+fn window_items(s: &crate::settings::Settings) -> Vec<Item<'static>> {
+    use crate::settings::{FrameColor, WindowCorners};
+    let corner = |c: WindowCorners| match c {
+        WindowCorners::Default => t!("Standard", "Default"),
+        WindowCorners::Square => t!("Eckig", "Square"),
+        WindowCorners::Round => t!("Rund", "Rounded"),
+        WindowCorners::SmallRound => t!("Leicht rund", "Slightly rounded"),
+    };
+    let color = |c: FrameColor| match c {
+        FrameColor::Default => t!("Standard", "Default"),
+        FrameColor::Accent => t!("Akzentfarbe", "Accent color"),
+        FrameColor::Dark => t!("Dunkel", "Dark"),
+        FrameColor::None => t!("Kein Rahmen", "No border"),
+    };
+    vec![
+        Item::Check(ID_FULLSCREEN_ALL, t!("Vollbildmodus (ohne Titelleiste und Rahmen)", "Full-screen mode (no title bars or borders)"), s.fullscreen_all),
+        Item::Label(t!("Aktives Fenster im Vollbild: Win+Umschalt+F", "Active window full screen: Win+Shift+F")),
+        Item::Sep,
+        Item::Sub(t!("Ecken", "Corners"), WindowCorners::ALL.iter().enumerate().map(|(n, &c)| Item::Check(ID_CORNERS + n, corner(c), s.window_corners == c)).collect()),
+        Item::Sub(t!("Rahmen", "Border"), FrameColor::BORDER.iter().enumerate().map(|(n, &c)| Item::Check(ID_BORDER + n, color(c), s.window_border == c)).collect()),
+        Item::Sub(t!("Titelleiste", "Title bar"), FrameColor::TITLE.iter().enumerate().map(|(n, &c)| Item::Check(ID_TITLE + n, color(c), s.title_bar == c)).collect()),
+    ]
+}
+
+/// Gewählten Eintrag aus `edge_items`, `font_scale_items` oder `window_items`
+/// ausführen. `false`, wenn die ID nicht dazugehört.
+unsafe fn layout_item(id: usize) -> bool {
+    use crate::settings::{BarEdge, FrameColor, WindowCorners, FONT_SCALES};
+    match id {
+        n if (ID_EDGE..ID_EDGE + BarEdge::ALL.len()).contains(&n) => {
+            let e = BarEdge::ALL[n - ID_EDGE];
+            crate::settings::update(|s| s.bar_edge = e);
+            apply_taskbar_settings();
+        }
+        n if (ID_FONT_SCALE..ID_FONT_SCALE + FONT_SCALES.len()).contains(&n) => {
+            let p = FONT_SCALES[n - ID_FONT_SCALE];
+            crate::settings::update(|s| s.font_scale = p);
+            // Uhrbreite und Layout hängen an der Schrift: wie eine neue Größe.
+            apply_style(true);
+        }
+        ID_FULLSCREEN_ALL => crate::winstyle::set_fullscreen_all(!crate::settings::get().fullscreen_all),
+        n if (ID_CORNERS..ID_CORNERS + WindowCorners::ALL.len()).contains(&n) => {
+            let c = WindowCorners::ALL[n - ID_CORNERS];
+            crate::settings::update(|s| s.window_corners = c);
+            crate::winstyle::frames_changed();
+        }
+        n if (ID_BORDER..ID_BORDER + FrameColor::BORDER.len()).contains(&n) => {
+            let c = FrameColor::BORDER[n - ID_BORDER];
+            crate::settings::update(|s| s.window_border = c);
+            crate::winstyle::frames_changed();
+        }
+        n if (ID_TITLE..ID_TITLE + FrameColor::TITLE.len()).contains(&n) => {
+            let c = FrameColor::TITLE[n - ID_TITLE];
+            crate::settings::update(|s| s.title_bar = c);
+            crate::winstyle::frames_changed();
+        }
+        _ => return false,
+    }
+    true
+}
 
 fn transparency_items(s: &crate::settings::Settings) -> Vec<Item<'static>> {
     const LABELS: [&str; 5] = ["10 %", "20 %", "30 %", "40 %", "50 %"];
@@ -3301,6 +3418,49 @@ unsafe fn draw_taskmgr(dc: HDC, r: &RECT, dpi: u32, hover: f32, icon: HICON, loa
 
 /// Unten links: je Zeile Claude/Codex mit Balken fürs 5-Stunden-Fenster,
 /// daneben 5h- und Wochen-Prozent.
+/// Usage in der senkrechten Leiste: je Dienst der Name, darunter der Stand
+/// des 5-Stunden-Fensters in Prozent und ein Balken. Die Woche steht im Tooltip.
+unsafe fn draw_usage_v(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
+    if hover > 0.01 {
+        round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
+    }
+    let u = crate::usage::current().unwrap_or_default();
+    let s = crate::settings::get();
+    let rows: Vec<_> = [("Claude", &u.claude, u.claude_paused_until, s.usage_claude), ("Codex", &u.codex, u.codex_paused_until, s.usage_codex)].into_iter().filter(|r| r.3).collect();
+    let n = rows.len().max(1) as i32;
+    let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
+    let h = r.bottom - r.top;
+    for (i, (name, res, paused, _)) in rows.into_iter().enumerate() {
+        let i = i as i32;
+        let cell = RECT { left: r.left + px(dpi, 2), right: r.right - px(dpi, 2), top: r.top + h * i / n, bottom: r.top + h * (i + 1) / n };
+        // Zwei Zeilen und der Balken, mittig in der Zelle.
+        let track_h = px(dpi, 4);
+        let line = (cell.bottom - cell.top - track_h - px(dpi, 4)) / 2;
+        let name_r = RECT { bottom: cell.top + line, ..cell };
+        let value_r = RECT { top: name_r.bottom, bottom: name_r.bottom + line, ..cell };
+        text(dc, name, &name_r, font, SUBTEXT, center);
+        let five = match res {
+            Some(Ok(l)) => l.five_hour.map(|w| w.used),
+            _ => None,
+        };
+        let (value, color) = match res {
+            Some(Ok(_)) => (five.map(|p| format!("{:.0} %", p)).unwrap_or_else(|| "–".into()), TEXT),
+            _ if paused > 0 => (clock_of(paused), DIM),
+            Some(Err(_)) => ("–".into(), DIM),
+            None => ("…".into(), DIM),
+        };
+        text(dc, &value, &value_r, font, color, center);
+        let track = RECT { left: cell.left + px(dpi, 6), right: cell.right - px(dpi, 6), top: value_r.bottom + px(dpi, 2), bottom: value_r.bottom + px(dpi, 2) + track_h };
+        round(dc, &track, rgb(64, 64, 64), px(dpi, 4));
+        if let Some(p) = five {
+            let w = ((track.right - track.left) as f32 * (p / 100.0).clamp(0.0, 1.0)) as i32;
+            if w > 0 {
+                round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, level_color(p), px(dpi, 4));
+            }
+        }
+    }
+}
+
 unsafe fn draw_usage(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
     if hover > 0.01 {
         round(dc, r, mix(BG, HOVER, hover), px(dpi, 6));
@@ -3399,11 +3559,13 @@ impl BarFonts {
         let s = crate::settings::get();
         let m = metrics(s.bar_size.resolve(crate::display::small_buttons()));
         let face = text_face(s.bar_font);
+        // Nur der Text wächst mit der Textgröße; Symbole bleiben in ihrem Raster.
+        let f = scaled_font(&m, m.font, s.font_scale);
         BarFonts {
-            text: font_face(dpi, m.font, FW_NORMAL, face),
-            time: font_face(dpi, m.font, if s.clock_bold { FW_BOLD } else { FW_NORMAL }, face),
+            text: font_face(dpi, f, FW_NORMAL, face),
+            time: font_face(dpi, f, if s.clock_bold { FW_BOLD } else { FW_NORMAL }, face),
             icons: icon_font(dpi, m.icon_font),
-            small: font_face(dpi, m.font - 2, FW_NORMAL, face),
+            small: font_face(dpi, scaled_font(&m, m.font - 2, s.font_scale), FW_NORMAL, face),
         }
     }
 }
@@ -4139,6 +4301,7 @@ unsafe fn relocate() {
     tray::hide_overflow();
     set_pos(self::hwnd());
     sync_monitors();
+    SetTimer(self::hwnd(), TIMER_REFIT, 500, None);
 }
 
 /// Taskleisten-Einstellungen von Windows neu lesen und anwenden: Ausrichtung,
@@ -4865,7 +5028,9 @@ unsafe fn paint(hwnd: HWND) {
         let k = if crate::calendar::visible() { 1.0 } else { hv("clock") };
         draw_clock(dc, &l.clock, dpi, &fonts, k);
 
-        if l.show_usage {
+        if l.show_usage && crate::display::edge().vertical() {
+            draw_usage_v(dc, &l.usage, dpi, font, hv("usage"));
+        } else if l.show_usage {
             draw_usage(dc, &l.usage, dpi, font, hv("usage"));
         }
         if l.taskmgr.right > l.taskmgr.left {
@@ -4958,7 +5123,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             HSHELL_WINDOWDESTROYED if is_known(target) => refresh(hwnd, None),
             HSHELL_WINDOWREPLACED => refresh(hwnd, Some(target)),
             HSHELL_WINDOWACTIVATED => {
-                // Aktiv-Strich wandert, Vollbild sofort erkennen.
+                // Vollbildmodus/Fensterrahmen zuerst (kann das Fenster ins Vollbild
+                // setzen), dann Aktiv-Strich wandern lassen, Vollbild erkennen.
+                if hwnd == self::hwnd() {
+                    crate::winstyle::on_activated(target);
+                }
                 update_fullscreen(hwnd);
                 kick(hwnd);
             }
@@ -5127,6 +5296,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_PASTE => {
             crate::paste::handle(wp, lp);
+            0
+        }
+        WM_BAR_FULLSCREEN => {
+            crate::winstyle::toggle_foreground();
+            // Der Vordergrund bleibt derselbe: Ausblenden der Leiste selbst prüfen.
+            update_fullscreen(hwnd);
+            secondaries_fullscreen();
             0
         }
         WM_BAR_VOLUME => {
@@ -5319,6 +5495,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             for b in all_bars() {
                 refit_maximized(b);
             }
+            // Arbeitsbereich neu (Größe, Position der Leiste): Vollbild-Fenster mit.
+            crate::winstyle::refit_all();
             0
         }
         WM_TIMER if wp == TIMER_REHIDE => {
@@ -5769,6 +5947,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 refresh(hwnd, None);
                 // Monitor an- oder abgesteckt: Zweitleisten anpassen.
                 sync_monitors();
+                SetTimer(hwnd, TIMER_REFIT, 500, None);
             }
             0
         }
@@ -5823,6 +6002,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             for h in others {
                 DestroyWindow(h);
             }
+            // Fenster im Vollbild bekommen Titelleiste und Rahmen zurück.
+            crate::winstyle::restore_all();
             // Vor ABM_REMOVE: Wiederherstellen läuft noch über unsere Weiterleitung.
             crate::shell::restore();
             KillTimer(hwnd, TIMER_TICK);
@@ -6284,6 +6465,23 @@ mod tests {
 
     /// Schriftwahl: nur installierte Schriften, sonst Segoe UI Variable bzw. Segoe UI.
     #[test]
+    fn text_size_scales_but_clock_still_fits() {
+        for size in BarSize::ALL {
+            let m = metrics(size);
+            assert_eq!(scaled_font(&m, m.font, 100), m.font, "{size:?}");
+            assert!(scaled_font(&m, m.font, 80) < m.font, "{size:?}");
+            for p in crate::settings::FONT_SCALES {
+                let f = scaled_font(&m, m.font, p);
+                // Zwei Zeilen passen (oder es bleibt bei der Standardgröße).
+                assert!(f == m.font || 2 * f * 4 / 3 <= m.btn_h.min(m.clock_h_v), "{size:?} {p}");
+            }
+        }
+        // Große Leisten wachsen wirklich mit.
+        let xl = metrics(BarSize::XLarge);
+        assert!(scaled_font(&xl, xl.font, 125) > xl.font);
+    }
+
+    #[test]
     fn fonts_fall_back_when_missing() {
         use crate::settings::BarFont;
         assert!(font_installed("Segoe UI"));
@@ -6374,12 +6572,13 @@ mod vertical_tests {
                                 let i = LayoutInput { width, vertical: true, length, dpi, n_tasks, n_tray, hidden_tray, battery: true, battery_pct: true, kbd: (n_tasks + n_tray) % 3 != 0, primary, usage: true, align_left, size, desktop_corner: n_tray != 3, search: (n_tasks % 4) as u32, task_view: n_tray % 2 == 0, clock_w: if n_tasks % 2 == 0 { CLOCK_W } else { 116 } };
                                 let l = layout(&i);
                                 let ctx = format!("len={length} dpi={dpi} size={size:?} tasks={n_tasks} tray={n_tray} primary={primary} top={align_left}");
-                                let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop)];
+                                let mut all: Vec<(&str, RECT)> = vec![("start", l.start), ("kbd", l.kbd), ("status", l.status), ("clock", l.clock), ("taskmgr", l.taskmgr), ("desktop", l.desktop), ("usage", l.usage)];
                                 all.extend(l.tasks.iter().map(|r| ("task", *r)));
                                 all.extend(l.tray.iter().map(|r| ("tray", *r)));
                                 all.extend(l.chevron.iter().map(|r| ("chevron", *r)));
                                 all.extend(l.more.iter().map(|r| ("more", *r)));
-                                assert!(!l.show_usage, "Usage in senkrechter Leiste: {ctx}");
+                                // Usage nur auf der Hauptleiste, ab der Mindestlänge.
+                                assert_eq!(l.show_usage, primary && length >= px(dpi, USAGE_MIN_LEN_V), "Usage: {ctx}");
                                 for (name, r) in &all {
                                     if r.right > r.left && r.bottom > r.top {
                                         assert!(r.left >= 0 && r.right <= width && r.top >= 0 && r.bottom <= length, "{name} außerhalb: {ctx}");

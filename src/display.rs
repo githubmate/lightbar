@@ -100,6 +100,16 @@ fn stuck_rects_byte(i: usize) -> Option<u8> {
 }
 
 fn read_edge() -> Edge {
+    use crate::settings::BarEdge;
+    // Eigene Wahl im Leistenmenü übersteuert Windows (im Shell-Modus gibt es
+    // ohne Explorer keine Windows-Einstellung dafür).
+    match crate::settings::get().bar_edge {
+        BarEdge::Bottom => return Edge::Bottom,
+        BarEdge::Top => return Edge::Top,
+        BarEdge::Left => return Edge::Left,
+        BarEdge::Right => return Edge::Right,
+        BarEdge::Auto => {}
+    }
     if let Some(e) = reg_dword("TaskbarLocation").and_then(Edge::from) {
         return e;
     }

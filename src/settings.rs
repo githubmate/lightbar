@@ -140,6 +140,89 @@ impl BarFont {
     }
 }
 
+/// Position der Leiste. `Auto` folgt Windows (`TaskbarLocation`); im
+/// Shell-Modus gibt es ohne Explorer keine Windows-Einstellung dafür.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BarEdge {
+    Auto,
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl BarEdge {
+    pub const ALL: [BarEdge; 5] = [BarEdge::Auto, BarEdge::Bottom, BarEdge::Top, BarEdge::Left, BarEdge::Right];
+
+    fn key(self) -> &'static str {
+        match self {
+            BarEdge::Auto => "auto",
+            BarEdge::Bottom => "bottom",
+            BarEdge::Top => "top",
+            BarEdge::Left => "left",
+            BarEdge::Right => "right",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|e| e.key() == s)
+    }
+}
+
+/// Ecken fremder App-Fenster (DWMWA_WINDOW_CORNER_PREFERENCE, Windows 11).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WindowCorners {
+    Default,
+    Square,
+    Round,
+    SmallRound,
+}
+
+impl WindowCorners {
+    pub const ALL: [WindowCorners; 4] = [WindowCorners::Default, WindowCorners::Square, WindowCorners::Round, WindowCorners::SmallRound];
+
+    fn key(self) -> &'static str {
+        match self {
+            WindowCorners::Default => "default",
+            WindowCorners::Square => "square",
+            WindowCorners::Round => "round",
+            WindowCorners::SmallRound => "small",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == s)
+    }
+}
+
+/// Rahmen- bzw. Titelleistenfarbe fremder App-Fenster (DWM, Windows 11).
+/// `None` gilt nur für den Rahmen (kein Rahmen), `Dark` nur für die Titelleiste.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FrameColor {
+    Default,
+    Accent,
+    Dark,
+    None,
+}
+
+impl FrameColor {
+    pub const BORDER: [FrameColor; 3] = [FrameColor::Default, FrameColor::Accent, FrameColor::None];
+    pub const TITLE: [FrameColor; 3] = [FrameColor::Default, FrameColor::Accent, FrameColor::Dark];
+
+    fn key(self) -> &'static str {
+        match self {
+            FrameColor::Default => "default",
+            FrameColor::Accent => "accent",
+            FrameColor::Dark => "dark",
+            FrameColor::None => "none",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        [FrameColor::Default, FrameColor::Accent, FrameColor::Dark, FrameColor::None].into_iter().find(|c| c.key() == s)
+    }
+}
+
+/// Erlaubte Stufen der Schriftgröße (Prozent der Leisten-Schrift).
+pub const FONT_SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
+
 #[derive(Clone)]
 pub struct Settings {
     pub mono_tray: bool,
@@ -195,6 +278,16 @@ pub struct Settings {
     pub bg_low_memory: bool,
     /// Weniger Bewegung (zusätzlich zur Windows-Einstellung).
     pub bg_reduced_motion: bool,
+    /// Kante der Leiste (Auto = wie Windows).
+    pub bar_edge: BarEdge,
+    /// Textgröße der Leiste in Prozent (eine der `FONT_SCALES`).
+    pub font_scale: u16,
+    /// Vollbildmodus: App-Fenster ohne Titelleiste und Rahmen, füllen den
+    /// Arbeitsbereich ihres Bildschirms.
+    pub fullscreen_all: bool,
+    pub window_corners: WindowCorners,
+    pub window_border: FrameColor,
+    pub title_bar: FrameColor,
 }
 
 /// Obergrenze für `bar_transparency`.
@@ -202,7 +295,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -244,7 +337,18 @@ const KNOWN: &[&str] = &[
     "bg_animate",
     "bg_low_memory",
     "bg_reduced_motion",
+    "bar_edge",
+    "font_scale",
+    "fullscreen_all",
+    "window_corners",
+    "window_border",
+    "title_bar",
 ];
+
+/// Nächste erlaubte Stufe der Schriftgröße (von Hand eingetragene Werte).
+pub fn nearest_scale(p: u16) -> u16 {
+    FONT_SCALES.into_iter().min_by_key(|&s| s.abs_diff(p)).unwrap_or(100)
+}
 
 fn dir() -> Option<PathBuf> {
     crate::util::data_dir()
@@ -286,6 +390,16 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             "bg_animate" => s.bg_animate = on,
             "bg_low_memory" => s.bg_low_memory = on,
             "bg_reduced_motion" => s.bg_reduced_motion = on,
+            "bar_edge" => s.bar_edge = BarEdge::parse(v).unwrap_or(s.bar_edge),
+            "font_scale" => {
+                if let Ok(p) = v.trim_end_matches('%').trim().parse::<u16>() {
+                    s.font_scale = nearest_scale(p);
+                }
+            }
+            "fullscreen_all" => s.fullscreen_all = on,
+            "window_corners" => s.window_corners = WindowCorners::parse(v).unwrap_or(s.window_corners),
+            "window_border" => s.window_border = FrameColor::parse(v).filter(|c| FrameColor::BORDER.contains(c)).unwrap_or(s.window_border),
+            "title_bar" => s.title_bar = FrameColor::parse(v).filter(|c| FrameColor::TITLE.contains(c)).unwrap_or(s.title_bar),
             "taskbar_search" => s.taskbar_search = on,
             "week_numbers" => s.week_numbers = on,
             "bar_size" => s.bar_size = BarSize::parse(v).unwrap_or(s.bar_size),
@@ -308,7 +422,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -336,7 +450,13 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.bg_complexity.key(),
         b(s.bg_animate),
         b(s.bg_low_memory),
-        b(s.bg_reduced_motion)
+        b(s.bg_reduced_motion),
+        s.bar_edge.key(),
+        nearest_scale(s.font_scale),
+        b(s.fullscreen_all),
+        s.window_corners.key(),
+        s.window_border.key(),
+        s.title_bar.key()
     );
     for line in extra {
         text.push_str(line);
@@ -502,6 +622,22 @@ mod tests {
         assert!(s.start_logo == StartLogo::Windows);
         assert!(extra.is_empty());
         assert!(!serialize(&s, &extra).contains("windows_logo"));
+    }
+
+    #[test]
+    fn layout_and_window_options_round_trip() {
+        let (s, extra) = parse("bar_edge=left\nfont_scale=125\nfullscreen_all=1\nwindow_corners=square\nwindow_border=none\ntitle_bar=dark\n");
+        assert!(extra.is_empty());
+        assert_eq!((s.bar_edge, s.font_scale, s.fullscreen_all), (BarEdge::Left, 125, true));
+        assert_eq!((s.window_corners, s.window_border, s.title_bar), (WindowCorners::Square, FrameColor::None, FrameColor::Dark));
+        let (s2, _) = parse(&serialize(&s, &extra));
+        assert_eq!((s2.bar_edge, s2.font_scale, s2.fullscreen_all, s2.window_corners, s2.window_border, s2.title_bar), (s.bar_edge, s.font_scale, s.fullscreen_all, s.window_corners, s.window_border, s.title_bar));
+        // Unpassende Werte: nächste Stufe bzw. Standard ("dark" gibt es nur für
+        // die Titelleiste, "none" nur für den Rahmen).
+        let (d, _) = parse("font_scale=300\nwindow_border=dark\ntitle_bar=none\nbar_edge=middle\n");
+        assert_eq!((d.font_scale, d.window_border, d.title_bar, d.bar_edge), (150, FrameColor::Default, FrameColor::Default, BarEdge::Auto));
+        assert_eq!(parse("font_scale=104%\n").0.font_scale, 100);
+        assert_eq!(parse("").0.font_scale, 100);
     }
 
     #[test]

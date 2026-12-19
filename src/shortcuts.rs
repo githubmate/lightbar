@@ -42,6 +42,7 @@ pub enum Named {
     CropLock,
     ZonePrev,
     ZoneNext,
+    Fullscreen,
 }
 
 /// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
@@ -71,6 +72,7 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("crop_and_lock", Named::CropLock, "Win+Ctrl+Shift+T", "Crop and Lock: keep a region of the active window as its own live window"),
     ("zone_prev", Named::ZonePrev, "Win+Alt+Left", "Move window to previous zone (window zones)"),
     ("zone_next", Named::ZoneNext, "Win+Alt+Right", "Move window to next zone (window zones)"),
+    ("fullscreen", Named::Fullscreen, "Win+Shift+F", "Active window full screen without title bar, and back"),
 ];
 
 /// (Taste, Zusatztasten) → Aktion.
