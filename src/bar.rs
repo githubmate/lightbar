@@ -124,6 +124,8 @@ pub const WM_BAR_ALTTAB: u32 = WM_APP + 64;
 pub const WM_BAR_VOLUME: u32 = WM_APP + 65;
 /// Text Extractor (Win+Shift+T): wParam 0 = starten, sonst Ergebnis des OCR-Threads (textext::DONE_*), lParam = Zeichen.
 pub const WM_BAR_TEXTEXT: u32 = WM_APP + 72;
+/// Win+Alt+←/→: aktives Fenster in die vorige (wParam 0) / nächste (1) Fensterzone.
+pub const WM_BAR_ZONE: u32 = WM_APP + 80;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1853,6 +1855,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         crate::awake::menu(&awake_end),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
         Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
+        crate::zones::menu(),
         Item::Sub(t!("Bildschirme", "Displays"), screens),
         Item::Sub(
             t!("Sprache", "Language"),
@@ -1931,6 +1934,7 @@ unsafe fn bar_menu(hwnd: HWND) {
             crate::workspace::save_current();
         }
         32 => crate::workspace::open_folder(),
+        n if crate::zones::command(n) => {}
         n if (WORKSPACE_IDS..WORKSPACE_IDS + workspaces.len()).contains(&n) => crate::workspace::restore(workspaces[n - WORKSPACE_IDS].clone()),
         25 => set_language(LangSetting::Auto),
         26 => set_language(LangSetting::De),
@@ -5089,6 +5093,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             ensure_work_area(hwnd);
             0
         }
+        WM_BAR_ZONE => {
+            crate::zones::step_foreground(wp != 0);
+            0
+        }
         WM_BAR_DESKTOP => {
             crate::winops::toggle_desktop();
             0
@@ -5895,6 +5903,7 @@ pub unsafe fn create(inst: HINSTANCE) -> HWND {
     crate::awake::restore();
     status::watch(hwnd);
     install_win_events();
+    crate::zones::init();
     migrate_pins_on_start();
     refresh(hwnd, None);
     // Dateien auf App-Buttons ziehen (OLE).

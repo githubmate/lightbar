@@ -81,6 +81,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::LastWindow(n) => (bar::hwnd(), bar::WM_BAR_NUM_LAST, n),
         Action::JumpList(n) => (bar::hwnd(), bar::WM_BAR_NUM_JUMP, n),
         Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
+        Action::Zone(next) => (bar::hwnd(), bar::WM_BAR_ZONE, next as usize),
     })
 }
 
@@ -109,6 +110,8 @@ enum Action {
     JumpList(usize),
     /// Win+Strg+Shift+T: Crop and Lock (`crop`), auch ohne Shell-Modus.
     Crop,
+    /// Win+Alt+←/→: aktives Fenster in die vorige/nächste Fensterzone (`zones`).
+    Zone(bool),
 }
 
 /// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
@@ -141,6 +144,8 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::MovePrev => Action::VDesk(4),
             N::MoveNext => Action::VDesk(5),
             N::CropLock => Action::Crop,
+            N::ZonePrev => Action::Zone(false),
+            N::ZoneNext => Action::Zone(true),
         });
     }
     let nth = match vk {
@@ -285,7 +290,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Alt allein gedrückt und wieder losgelassen öffnet in vielen Apps
                 // die Menüleiste – die geschluckte Zahl dazwischen sieht die App
                 // nicht. Eine unbelegte Taste dazwischen verhindert das.
-                if down && msg == bar::WM_BAR_NUM_JUMP {
+                if down && (msg == bar::WM_BAR_NUM_JUMP || msg == bar::WM_BAR_ZONE) {
                     send_keys(&[(VK_MASK, false), (VK_MASK, true)]);
                 }
                 // Nur beim ersten Druck auslösen: Tastenwiederholung beim
@@ -403,6 +408,8 @@ mod tests {
         assert_eq!(action(VK_TAB, NONE), Some(Action::TaskView));
         assert_eq!(action(VK_TAB, SHIFT), None);
         assert_eq!(action(VK_RIGHT, (true, true, false)), Some(Action::VDesk(5)));
+        assert_eq!(action(VK_LEFT, ALT), Some(Action::Zone(false)));
+        assert_eq!(action(VK_RIGHT, ALT), Some(Action::Zone(true)));
         assert_eq!(action(b'E' as u16, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
         assert_eq!(action(VK_KEY_T, (true, true, false)), Some(Action::Crop));
