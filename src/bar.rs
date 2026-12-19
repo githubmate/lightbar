@@ -1467,8 +1467,7 @@ mod dragdrop;
 
 unsafe fn activate(h: HWND) {
     if IsIconic(h) != 0 {
-        // Asynchron: Ein hängendes Programm darf die Leiste nicht mit einfrieren.
-        ShowWindowAsync(h, SW_RESTORE);
+        crate::util::restore_window(h);
     }
     force_foreground(h);
 }
@@ -1691,7 +1690,7 @@ unsafe fn click_group(g: &Group) {
         1 => {
             let h = g.windows[0];
             if front_window_of(&g.windows).is_some() && IsIconic(h) == 0 {
-                ShowWindowAsync(h, SW_MINIMIZE);
+                crate::util::minimize_window(h);
             } else {
                 activate(h);
             }

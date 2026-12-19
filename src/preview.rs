@@ -328,7 +328,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             } else {
                 hide();
                 if IsIconic(target) != 0 {
-                    ShowWindow(target, SW_RESTORE);
+                    crate::util::restore_window(target);
                 }
                 force_foreground(target);
             }

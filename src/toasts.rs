@@ -498,7 +498,7 @@ unsafe fn open(t: &Toast) {
         log(&format!("Toasts: Klick auf Toast einer Store-App – Fenster gefunden: {}", !w.is_null()));
         if !w.is_null() {
             if IsIconic(w) != 0 {
-                ShowWindow(w, SW_RESTORE);
+                crate::util::restore_window(w);
             }
             SetForegroundWindow(w);
             return;

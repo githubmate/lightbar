@@ -226,6 +226,23 @@ pub unsafe fn force_foreground(h: HWND) {
     SetForegroundWindow(h);
 }
 
+/// Minimiertes Fenster wiederherstellen. Fenster mit Administratorrechten
+/// (z. B. der Task-Manager) lehnen ShowWindow aus Lightbar ab (UIPI,
+/// ERROR_ACCESS_DENIED); ein gepostetes WM_SYSCOMMAND/SC_RESTORE kommt durch.
+/// Beides asynchron: Ein hängendes Programm darf die Leiste nicht einfrieren.
+pub unsafe fn restore_window(h: HWND) {
+    if ShowWindowAsync(h, SW_RESTORE) == 0 {
+        PostMessageW(h, WM_SYSCOMMAND, SC_RESTORE as WPARAM, 0);
+    }
+}
+
+/// Wie `restore_window`, nur zum Minimieren (SC_MINIMIZE als Ausweichweg).
+pub unsafe fn minimize_window(h: HWND) {
+    if ShowWindowAsync(h, SW_MINIMIZE) == 0 {
+        PostMessageW(h, WM_SYSCOMMAND, SC_MINIMIZE as WPARAM, 0);
+    }
+}
+
 pub unsafe fn make_font(dpi: u32, size: i32, weight: u32) -> HFONT {
     font_face(dpi, size, weight, "Segoe UI")
 }
