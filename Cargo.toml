@@ -62,6 +62,10 @@ features = [
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
+    # Text Extractor: Windows-eigene OCR (keine Zusatzpakete).
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     "Win32_Storage_EnhancedStorage",

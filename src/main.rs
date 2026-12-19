@@ -38,6 +38,7 @@ mod status;
 mod toasts;
 mod tooltip;
 mod taskview;
+mod textext;
 mod tray;
 mod uia;
 mod usage;
