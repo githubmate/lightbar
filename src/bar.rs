@@ -1863,8 +1863,12 @@ unsafe fn bar_menu(hwnd: HWND) {
     ];
     // Willkommenstext gibt es nur im Shell-Modus (schwarzer Hintergrund ohne Explorer).
     if crate::shellmode::active() {
+        // Die Einstellungen-App startet ohne Explorer nicht, und die
+        // Systemsteuerung hat keine Taskleisten-Seite: Eintrag weglassen.
+        items.retain(|it| !matches!(it, Item::Cmd(2, _)));
         if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {
             items.insert(i + 1, Item::Cmd(34, t!("Willkommenstext anpassen …", "Customize welcome text…")));
+            items.insert(i + 2, crate::genbg::menu(&s));
         }
     }
     let id = menus::popup(hwnd, &items);
@@ -1912,6 +1916,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         30 => crate::shortcuts::edit(),
         33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
         34 => crate::welcome::edit(),
+        n if crate::genbg::command(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);

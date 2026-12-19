@@ -180,6 +180,21 @@ pub struct Settings {
     /// Durchsichtigkeit der Leiste in Prozent (0 = deckend, höchstens
     /// `MAX_TRANSPARENCY`, damit sie lesbar bleibt).
     pub bar_transparency: u8,
+    /// Generativer Hintergrund im Shell-Modus (statt Schwarz).
+    pub bg_enabled: bool,
+    /// Bei jedem Start ein neues Bild; aus = Bild bleibt bis "Neu erzeugen".
+    pub bg_random: bool,
+    /// Musterkategorie (`None` = alle).
+    pub bg_category: Option<crate::genbg::patterns::Category>,
+    /// Feste Palette (`None` = je Bild zufällig).
+    pub bg_palette: Option<crate::genbg::palette::PaletteId>,
+    pub bg_complexity: crate::genbg::generator::Complexity,
+    /// Langsame Animation (Standard aus: statisches Bild kostet nichts).
+    pub bg_animate: bool,
+    /// Sparmodus: kleiner Zeichenpuffer, niedrige Komplexität, keine Animation.
+    pub bg_low_memory: bool,
+    /// Weniger Bewegung (zusätzlich zur Windows-Einstellung).
+    pub bg_reduced_motion: bool,
 }
 
 /// Obergrenze für `bar_transparency`.
@@ -187,7 +202,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0 };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -221,6 +236,14 @@ const KNOWN: &[&str] = &[
     "clock_bold",
     "battery_percent",
     "bar_transparency",
+    "bg_enabled",
+    "bg_random",
+    "bg_category",
+    "bg_palette",
+    "bg_complexity",
+    "bg_animate",
+    "bg_low_memory",
+    "bg_reduced_motion",
 ];
 
 fn dir() -> Option<PathBuf> {
@@ -255,6 +278,14 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
                     s.bar_transparency = p.min(MAX_TRANSPARENCY);
                 }
             }
+            "bg_enabled" => s.bg_enabled = on,
+            "bg_random" => s.bg_random = on,
+            "bg_category" => s.bg_category = crate::genbg::patterns::Category::parse(v),
+            "bg_palette" => s.bg_palette = crate::genbg::palette::PaletteId::parse(v),
+            "bg_complexity" => s.bg_complexity = crate::genbg::generator::Complexity::parse(v).unwrap_or(s.bg_complexity),
+            "bg_animate" => s.bg_animate = on,
+            "bg_low_memory" => s.bg_low_memory = on,
+            "bg_reduced_motion" => s.bg_reduced_motion = on,
             "taskbar_search" => s.taskbar_search = on,
             "week_numbers" => s.week_numbers = on,
             "bar_size" => s.bar_size = BarSize::parse(v).unwrap_or(s.bar_size),
@@ -277,7 +308,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -297,7 +328,15 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.bar_font.key(),
         b(s.clock_bold),
         b(s.battery_percent),
-        s.bar_transparency.min(MAX_TRANSPARENCY)
+        s.bar_transparency.min(MAX_TRANSPARENCY),
+        b(s.bg_enabled),
+        b(s.bg_random),
+        s.bg_category.map_or("all", |c| c.key()),
+        s.bg_palette.map_or("random", |p| p.key()),
+        s.bg_complexity.key(),
+        b(s.bg_animate),
+        b(s.bg_low_memory),
+        b(s.bg_reduced_motion)
     );
     for line in extra {
         text.push_str(line);
@@ -486,6 +525,23 @@ mod tests {
         let (d, _) = parse("bar_size=riesig\nclock_display=?\n");
         assert_eq!((d.bar_size, d.clock_display, d.bar_font), (BarSize::Auto, ClockDisplay::DateTime, BarFont::SegoeVariable));
         assert!(d.clock_format.is_empty() && !d.clock_bold);
+    }
+
+    #[test]
+    fn background_settings_round_trip() {
+        let d = parse("").0;
+        assert!(d.bg_enabled && d.bg_random && !d.bg_animate && d.bg_category.is_none() && d.bg_palette.is_none());
+        let (s, extra) = parse("bg_enabled=0\nbg_random=0\nbg_category=organic\nbg_palette=aurora\nbg_complexity=high\nbg_animate=1\nbg_low_memory=1\nbg_reduced_motion=1\n");
+        assert!(extra.is_empty());
+        assert!(!s.bg_enabled && !s.bg_random && s.bg_animate && s.bg_low_memory && s.bg_reduced_motion);
+        assert_eq!(s.bg_category, Some(crate::genbg::patterns::Category::Organic));
+        assert_eq!(s.bg_palette, Some(crate::genbg::palette::PaletteId::Aurora));
+        assert_eq!(s.bg_complexity, crate::genbg::generator::Complexity::High);
+        let (s2, _) = parse(&serialize(&s, &[]));
+        assert_eq!((s2.bg_category, s2.bg_palette, s2.bg_complexity, s2.bg_animate), (s.bg_category, s.bg_palette, s.bg_complexity, s.bg_animate));
+        // "all" / "random" = keine feste Wahl.
+        let (a, _) = parse("bg_category=all\nbg_palette=random\n");
+        assert!(a.bg_category.is_none() && a.bg_palette.is_none());
     }
 
     #[test]
