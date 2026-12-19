@@ -1551,7 +1551,8 @@ fn age_text(s: i64) -> String {
 
 /// Tooltip-Text für einen Dienst. `local`: Wert aus Codex' Protokollen,
 /// `note`: Grund, warum der Wert gerade nicht neu ist.
-pub fn describe(name: &str, r: &Option<Result<Limits, String>>, fetched_at: i64, local: bool, note: Option<&str>) -> String {
+/// `stale`: Login abgelaufen, der Wert ist nur der letzte bekannte.
+pub fn describe(name: &str, r: &Option<Result<Limits, String>>, fetched_at: i64, local: bool, note: Option<&str>, stale: bool) -> String {
     match r {
         None => tf!("{name}: wird abgefragt …", "{name}: checking ..."),
         Some(Err(e)) => e.clone(),
@@ -1566,7 +1567,14 @@ pub fn describe(name: &str, r: &Option<Result<Limits, String>>, fetched_at: i64,
             };
             let age = now() - fetched_at;
             let src = if local { t!("letzte Codex-Sitzung", "last Codex session") } else { t!("Stand", "as of") };
-            let stand = if fetched_at > 0 && age >= 120 {
+            let stand = if stale {
+                // Nicht mehr aktuell, bis wieder angemeldet ist – unabhängig vom Alter.
+                if fetched_at > 0 {
+                    tf!(" – veraltet, Stand vor {}", " - outdated, as of {} ago", age_text(age.max(0)))
+                } else {
+                    t!(" – veraltet", " - outdated").to_string()
+                }
+            } else if fetched_at > 0 && age >= 120 {
                 tf!(" ({src} vor {})", " ({src} {} ago)", age_text(age))
             } else if local {
                 t!(" (letzte Codex-Sitzung)", " (last Codex session)").to_string()
@@ -1589,7 +1597,7 @@ pub fn self_test() {
     };
     let (c, c_at, c_local) = d(fetch_claude());
     let (x, x_at, x_local) = d(fetch_codex());
-    let text = format!("{}\n\n{}\n", describe("Claude", &c, c_at, c_local, None), describe("Codex", &x, x_at, x_local, None));
+    let text = format!("{}\n\n{}\n", describe("Claude", &c, c_at, c_local, None, false), describe("Codex", &x, x_at, x_local, None, false));
     if let Ok(appdata) = std::env::var("APPDATA") {
         let dir = PathBuf::from(appdata).join("Lightbar");
         let _ = std::fs::create_dir_all(&dir);
@@ -1866,9 +1874,30 @@ mod usage_tests {
     #[test]
     fn describe_shows_local_age() {
         let l = Limits { five_hour: Some(Window { used: 12.0, resets_at: None }), week: None };
-        let text = describe("Codex", &Some(Ok(l)), now() - 3 * 3600, true, None);
+        let text = describe("Codex", &Some(Ok(l)), now() - 3 * 3600, true, None, false);
         assert!(text.starts_with("Codex (letzte Codex-Sitzung vor 3 Std.)"), "{text}");
         assert!(text.contains("5 Stunden: 12 %"));
+    }
+
+    #[test]
+    fn describe_marks_stale_after_expired_login() {
+        let l = Limits { five_hour: Some(Window { used: 52.0, resets_at: None }), week: None };
+        // Auch ein frischer Wert gilt als veraltet, solange der Login abgelaufen ist.
+        let text = describe("Claude", &Some(Ok(l)), now() - 30, false, Some("Claude: Anmeldung abgelaufen"), true);
+        assert!(text.starts_with("Claude – veraltet, Stand vor 0 Min."), "{text}");
+        assert!(text.contains("Anmeldung abgelaufen"));
+    }
+
+    #[test]
+    fn expired_login_keeps_value_and_marks_auth() {
+        let mut slot = Slot::default();
+        let l = Limits { five_hour: Some(Window { used: 52.0, resets_at: None }), week: None };
+        apply(&mut slot, Ok(Fetched { limits: l, at: 100, local: false }), 100);
+        assert_eq!(slot.fail, FailKind::None);
+        apply(&mut slot, Err(expired("Claude", "Claude Code")), 200);
+        // Alter Wert bleibt sichtbar, aber `current` meldet ihn über `label` als veraltet.
+        assert!(matches!(slot.value, Some(Ok(_))));
+        assert_eq!(slot.fail, FailKind::Auth);
     }
 }
 

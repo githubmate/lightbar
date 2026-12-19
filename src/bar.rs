@@ -2045,10 +2045,10 @@ unsafe fn tip_text(hit: Hit) -> String {
             let s = crate::settings::get();
             let mut parts = Vec::new();
             if s.usage_claude {
-                parts.push(crate::usage::describe("Claude", &u.claude, u.claude_at, u.claude_local, u.claude_note.as_deref()));
+                parts.push(crate::usage::describe("Claude", &u.claude, u.claude_at, u.claude_local, u.claude_note.as_deref(), u.claude_label.is_some()));
             }
             if s.usage_codex {
-                parts.push(crate::usage::describe("Codex", &u.codex, u.codex_at, u.codex_local, u.codex_note.as_deref()));
+                parts.push(crate::usage::describe("Codex", &u.codex, u.codex_at, u.codex_local, u.codex_note.as_deref(), u.codex_label.is_some()));
             }
             parts.push(t!("Klicken zum Aktualisieren, Rechtsklick für Anmelden und Auswahl", "Click to refresh, right-click to sign in or choose services").into());
             parts.join("\n\n")
@@ -3378,6 +3378,9 @@ fn clock_of(unix: i64) -> String {
 
 // ------------------------------------------------------- Task-Manager-Knopf
 
+/// Usage-Wert veraltet, weil der Login abgelaufen ist (Gelb wie die 70-%-Stufe).
+const STALE: COLORREF = rgb(255, 185, 0);
+
 fn level_color(used: f32) -> COLORREF {
     if used >= 90.0 {
         rgb(255, 99, 71)
@@ -3426,11 +3429,11 @@ unsafe fn draw_usage_v(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
     }
     let u = crate::usage::current().unwrap_or_default();
     let s = crate::settings::get();
-    let rows: Vec<_> = [("Claude", &u.claude, u.claude_paused_until, s.usage_claude), ("Codex", &u.codex, u.codex_paused_until, s.usage_codex)].into_iter().filter(|r| r.3).collect();
+    let rows: Vec<_> = [("Claude", &u.claude, u.claude_paused_until, s.usage_claude, u.claude_label), ("Codex", &u.codex, u.codex_paused_until, s.usage_codex, u.codex_label)].into_iter().filter(|r| r.3).collect();
     let n = rows.len().max(1) as i32;
     let center = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS;
     let h = r.bottom - r.top;
-    for (i, (name, res, paused, _)) in rows.into_iter().enumerate() {
+    for (i, (name, res, paused, _, label)) in rows.into_iter().enumerate() {
         let i = i as i32;
         let cell = RECT { left: r.left + px(dpi, 2), right: r.right - px(dpi, 2), top: r.top + h * i / n, bottom: r.top + h * (i + 1) / n };
         // Zwei Zeilen und der Balken, mittig in der Zelle.
@@ -3443,7 +3446,10 @@ unsafe fn draw_usage_v(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
             Some(Ok(l)) => l.five_hour.map(|w| w.used),
             _ => None,
         };
+        // Alter Wert bei abgelaufenem Login: nicht als aktuell ausgeben.
+        let stale = label.is_some() && matches!(res, Some(Ok(_)));
         let (value, color) = match res {
+            Some(Ok(_)) if stale => (t!("anmelden", "sign in").into(), STALE),
             Some(Ok(_)) => (five.map(|p| format!("{:.0} %", p)).unwrap_or_else(|| "–".into()), TEXT),
             _ if paused > 0 => (clock_of(paused), DIM),
             Some(Err(_)) => ("–".into(), DIM),
@@ -3455,7 +3461,7 @@ unsafe fn draw_usage_v(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
         if let Some(p) = five {
             let w = ((track.right - track.left) as f32 * (p / 100.0).clamp(0.0, 1.0)) as i32;
             if w > 0 {
-                round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, level_color(p), px(dpi, 4));
+                round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, if stale { DIM } else { level_color(p) }, px(dpi, 4));
             }
         }
     }
@@ -3489,6 +3495,9 @@ unsafe fn draw_usage(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
         let rest = RECT { left: row.left + col(48), ..row };
         match res {
             Some(Ok(l)) => {
+                // Login abgelaufen: Der Wert ist der letzte bekannte, nicht der
+                // aktuelle – Balken grau, Text sagt es (Details im Tooltip).
+                let stale = label.is_some();
                 let cy = (row.top + row.bottom) / 2;
                 let five = l.five_hour.map(|w| w.used);
                 let track = RECT { left: rest.left, top: cy - px(dpi, 2), right: rest.left + col(56), bottom: cy + px(dpi, 2) };
@@ -3496,15 +3505,20 @@ unsafe fn draw_usage(dc: HDC, r: &RECT, dpi: u32, font: HFONT, hover: f32) {
                 if let Some(p) = five {
                     let w = ((track.right - track.left) as f32 * (p / 100.0).clamp(0.0, 1.0)) as i32;
                     if w > 0 {
-                        round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, level_color(p), px(dpi, 4));
+                        round(dc, &RECT { right: track.left + w.max(px(dpi, 4)), ..track }, if stale { DIM } else { level_color(p) }, px(dpi, 4));
                     }
                 }
                 let pct = |w: Option<f32>| w.map(|p| format!("{:.0} %", p)).unwrap_or_else(|| "–".into());
-                let label = match l.week {
-                    Some(w) => tf!("{} · Wo. {:.0} %", "{} · Wk. {:.0}%", pct(five), w.used),
-                    None => pct(five),
+                let (label, color) = if stale {
+                    (tf!("anmelden · war {}", "sign in · was {}", pct(five)), STALE)
+                } else {
+                    let label = match l.week {
+                        Some(w) => tf!("{} · Wo. {:.0} %", "{} · Wk. {:.0}%", pct(five), w.used),
+                        None => pct(five),
+                    };
+                    (label, TEXT)
                 };
-                text(dc, &label, &RECT { left: track.right + px(dpi, 8), ..rest }, font, TEXT, line);
+                text(dc, &label, &RECT { left: track.right + px(dpi, 8), ..rest }, font, color, line);
             }
             // Ohne Wert, aber vom Server gedrosselt (429): sagen, bis wann – damit es
             // nicht wie ein Fehler von Lightbar aussieht. Details im Tooltip.
