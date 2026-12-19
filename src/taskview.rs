@@ -467,7 +467,7 @@ unsafe fn activate(i: usize) {
     let Some(t) = target(i) else { return };
     hide();
     if IsIconic(t) != 0 {
-        ShowWindow(t, SW_RESTORE);
+        crate::util::restore_window(t);
     }
     force_foreground(t);
 }

@@ -37,7 +37,11 @@ pub unsafe fn toggle_desktop() {
         for (i, &h) in saved.iter().enumerate().rev() {
             // Unsichtbare gehören zu einem anderen Desktop (`vdesk`).
             if IsWindow(h as HWND) != 0 && IsWindowVisible(h as HWND) != 0 {
-                ShowWindow(h as HWND, if i == 0 { SW_RESTORE } else { SW_SHOWNOACTIVATE });
+                if i == 0 {
+                    crate::util::restore_window(h as HWND);
+                } else {
+                    ShowWindow(h as HWND, SW_SHOWNOACTIVATE);
+                }
             }
         }
         return;
@@ -52,7 +56,7 @@ pub unsafe fn toggle_desktop() {
     let mut v: Vec<isize> = Vec::new();
     EnumWindows(Some(each), &mut v as *mut Vec<isize> as LPARAM);
     for &h in &v {
-        ShowWindowAsync(h as HWND, SW_MINIMIZE);
+        crate::util::minimize_window(h as HWND);
     }
     if let Ok(mut m) = MINIMIZED.lock() {
         *m = v;
