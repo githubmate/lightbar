@@ -89,6 +89,17 @@ pub unsafe fn popup(owner: HWND, items: &[Item]) -> usize {
             }
         };
     }
+    track(owner, menu, pt, align)
+}
+
+/// Menü an einer festen Bildschirmstelle (z. B. an der Schreibmarke einer
+/// anderen App), gewählte ID zurückgeben (0 = abgebrochen).
+pub unsafe fn popup_at(owner: HWND, items: &[Item], x: i32, y: i32) -> usize {
+    let menu = build(items);
+    track(owner, menu, POINT { x, y }, TPM_TOPALIGN | TPM_LEFTALIGN)
+}
+
+unsafe fn track(owner: HWND, menu: HMENU, pt: POINT, align: u32) -> usize {
     // Ohne Vordergrund schließt das Menü bei Klick daneben nicht.
     force_foreground(owner);
     MENU_OPEN.store(true, Ordering::Relaxed);
