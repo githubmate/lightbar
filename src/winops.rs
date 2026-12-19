@@ -14,7 +14,7 @@ static MINIMIZED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 /// Fenster, das zur Taskleiste gehört: sichtbar, ohne Besitzer, keine
 /// Werkzeugleiste, nicht von Lightbar.
-unsafe fn is_app_window(h: HWND) -> bool {
+pub(crate) unsafe fn is_app_window(h: HWND) -> bool {
     if IsWindowVisible(h) == 0 || !GetWindow(h, GW_OWNER).is_null() {
         return false;
     }

@@ -5111,6 +5111,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             0
         }
+        crate::crop::WM_BAR_CROP => {
+            crate::crop::start();
+            0
+        }
         WM_BAR_VOLUME => {
             let delta = match wp {
                 0 => 0,
