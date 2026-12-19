@@ -5,6 +5,11 @@
 //!
 //! Nur Kombinationen mit Win: Lightbars Tastaturhook sieht nur diese. Win+1…0
 //! (Apps der Leiste) sind fest wie bei Windows.
+//!
+//! Eine ältere Datei (von vor neueren Funktionen) bekommt beim Öffnen über das
+//! Leistenmenü die fehlenden Aktionen mit ihrer Vorgabe angehängt, damit dort
+//! immer alle Kürzel stehen. Das Verhalten ändert sich dadurch nicht: fehlende
+//! Zeilen galten ohnehin mit ihrer Vorgabe.
 
 use std::sync::RwLock;
 use std::time::SystemTime;
@@ -240,7 +245,46 @@ fn template() -> String {
     for (name, _, default, what) in TABLE {
         s.push_str(&format!("# {what}\n{name} = {default}\n"));
     }
+    s.push_str(FIXED);
     s
+}
+
+/// Feste Kürzel, nur zur Übersicht in der Datei (nicht änderbar).
+const FIXED: &str = "\n# Fixed shortcuts (listed for reference, cannot be changed here):\n\
+     # Win: open or close Start\n\
+     # Win+1...0: open or switch to the taskbar app at that position\n\
+     # Win+Shift+1...0: new instance of that app\n\
+     # Win+Ctrl+1...0: last active window of that app\n\
+     # Win+Alt+1...0: jump list of that app\n\
+     # Alt+Tab, Alt+Shift+Tab: switch windows (shell mode)\n";
+
+/// Für eine vorhandene Datei: Zeilen der Aktionen, die darin noch fehlen
+/// (z. B. weil die Datei vor einer neueren Funktion angelegt wurde), mit ihrer
+/// Vorgabe. `None` = nichts fehlt. Rein, testbar.
+fn missing_block(text: &str) -> Option<String> {
+    let present = |name: &str| {
+        text.lines().any(|l| {
+            let l = l.trim();
+            !l.starts_with('#') && l.split_once('=').is_some_and(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+        })
+    };
+    let mut block = String::new();
+    for (name, _, default, what) in TABLE.iter().filter(|t| !present(t.0)) {
+        block.push_str(&format!("# {what}\n{name} = {default}\n"));
+    }
+    if block.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    if !text.is_empty() && !text.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("\n# Added by Lightbar: shortcuts of newer features (with their defaults)\n");
+    out.push_str(&block);
+    if !text.contains("# Fixed shortcuts") {
+        out.push_str(FIXED);
+    }
+    Some(out)
 }
 
 /// Aus dem Leistenmenü: Datei (mit Vorgaben) anlegen, falls nötig, und im
@@ -251,6 +295,14 @@ pub unsafe fn edit() {
         if let Err(e) = crate::util::write_atomic(&p, template().as_bytes()) {
             crate::util::log(&format!("Tastenkürzel-Datei nicht angelegt: {e}"));
             return;
+        }
+    } else if let Ok(text) = std::fs::read_to_string(&p) {
+        // Ältere Datei: Aktionen neuerer Funktionen ergänzen (nicht lesbare
+        // Dateien, etwa in anderer Kodierung, bleiben unangetastet).
+        if let Some(add) = missing_block(&text) {
+            if let Err(e) = crate::util::write_atomic(&p, (text + &add).as_bytes()) {
+                crate::util::log(&format!("Tastenkürzel-Datei nicht ergänzt: {e}"));
+            }
         }
     }
     crate::util::shell_open("notepad.exe", &format!("\"{}\"", p.display()), windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
@@ -291,5 +343,37 @@ mod tests {
     fn defaults_are_all_valid() {
         assert_eq!(defaults().len(), TABLE.len());
         assert!(template().contains("move_window_next = Win+Ctrl+Shift+Right"));
+    }
+
+    #[test]
+    fn template_lists_every_action() {
+        let t = template();
+        for (name, _, default, _) in TABLE {
+            assert!(t.contains(&format!("\n{name} = {default}\n")), "{name} fehlt");
+        }
+        assert!(t.contains("Win+Alt+1...0"));
+        assert_eq!(missing_block(&t), None);
+    }
+
+    #[test]
+    fn old_file_gets_missing_actions_without_changing_bindings() {
+        // Datei aus der Zeit vor Text Extractor, Crop and Lock, Zonen usw.,
+        // mit einer eigenen Belegung und einer abgeschalteten Aktion.
+        let old = "# Lightbar shortcuts\nsearch = Win+Q\nsnip = none\n# text_extractor = Win+Shift+T\ntask_view = Win+Tab";
+        let add = missing_block(old).unwrap();
+        assert!(add.starts_with('\n'));
+        assert!(!add.contains("\nsearch ="));
+        assert!(!add.contains("\nsnip ="));
+        for name in ["text_extractor", "crop_and_lock", "zone_prev", "zone_next", "advanced_paste", "paste_plain", "fullscreen"] {
+            assert!(add.contains(&format!("\n{name} = ")), "{name} fehlt");
+        }
+        assert!(add.contains("# Fixed shortcuts"));
+        let merged = format!("{old}{add}");
+        assert_eq!(missing_block(&merged), None);
+        // Gleiche Belegung wie vorher: fehlende Zeilen galten schon mit ihrer Vorgabe.
+        let (before, _) = parse_file(old);
+        let (after, errors) = parse_file(&merged);
+        assert_eq!(before, after);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 }
