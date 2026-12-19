@@ -13,6 +13,11 @@ use super::palette::{Palette, Rgb};
 use super::scene::{Glow, Scene};
 use super::seed::{Noise, Rng};
 
+// Motivmuster der Kategorien ab "Katholisch" (gemeinsame Bausteine).
+#[path = "motifs.rs"]
+mod motifs;
+use motifs::*;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Category {
     Geometry,
@@ -20,10 +25,47 @@ pub enum Category {
     Digital,
     Minimal,
     Experimental,
+    // Ab hier: Motivkategorien (gemeinsame Bausteine in `motifs`).
+    Catholic,
+    Christian,
+    Islamic,
+    Buddhist,
+    Indonesian,
+    Japanese,
+    Chinese,
+    Botanical,
+    Oceanic,
+    Topographic,
+    Celestial,
+    ArtDeco,
+    Bauhaus,
+    Architectural,
+    Tessellation,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::Geometry, Category::Organic, Category::Digital, Category::Minimal, Category::Experimental];
+    pub const ALL: [Category; 20] = [
+        Category::Geometry,
+        Category::Organic,
+        Category::Digital,
+        Category::Minimal,
+        Category::Experimental,
+        Category::Catholic,
+        Category::Christian,
+        Category::Islamic,
+        Category::Buddhist,
+        Category::Indonesian,
+        Category::Japanese,
+        Category::Chinese,
+        Category::Botanical,
+        Category::Oceanic,
+        Category::Topographic,
+        Category::Celestial,
+        Category::ArtDeco,
+        Category::Bauhaus,
+        Category::Architectural,
+        Category::Tessellation,
+    ];
     pub fn key(self) -> &'static str {
         match self {
             Category::Geometry => "geometry",
@@ -31,7 +73,26 @@ impl Category {
             Category::Digital => "digital",
             Category::Minimal => "minimal",
             Category::Experimental => "experimental",
+            Category::Catholic => "catholic",
+            Category::Christian => "christian",
+            Category::Islamic => "islamic",
+            Category::Buddhist => "buddhist",
+            Category::Indonesian => "indonesian",
+            Category::Japanese => "japanese",
+            Category::Chinese => "chinese",
+            Category::Botanical => "botanical",
+            Category::Oceanic => "oceanic",
+            Category::Topographic => "topographic",
+            Category::Celestial => "celestial",
+            Category::ArtDeco => "art-deco",
+            Category::Bauhaus => "bauhaus",
+            Category::Architectural => "architectural",
+            Category::Tessellation => "tessellation",
         }
+    }
+    /// Religiöse Motive kommen nur, wenn ihre Kategorie gewählt ist, nicht bei "Alle".
+    pub fn spiritual(self) -> bool {
+        matches!(self, Category::Catholic | Category::Christian | Category::Islamic | Category::Buddhist)
     }
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.key() == s)
@@ -132,6 +193,53 @@ patterns! {
     "parametric" => Experimental, parametric;
     "phyllotaxis" => Experimental, phyllotaxis;
     "circle-packing" => Experimental, circle_packing;
+    "latin-cross" => Catholic, latin_cross;
+    "chi-rho" => Catholic, chi_rho;
+    "rosary" => Catholic, rosary;
+    "sacred-motifs" => Catholic, sacred_motifs;
+    "ichthys" => Christian, ichthys;
+    "dove-olive" => Christian, dove_olive;
+    "cross-ornament" => Christian, cross_ornament;
+    "girih" => Islamic, girih;
+    "hex-star" => Islamic, hex_star;
+    "arabesque" => Islamic, arabesque;
+    "lotus" => Buddhist, lotus;
+    "mandala" => Buddhist, mandala;
+    "zen-garden" => Buddhist, zen_garden;
+    "enso" => Buddhist, enso;
+    "kawung" => Indonesian, kawung;
+    "parang" => Indonesian, parang;
+    "ceplok" => Indonesian, ceplok;
+    "seigaiha" => Japanese, seigaiha;
+    "asanoha" => Japanese, asanoha;
+    "shippo" => Japanese, shippo;
+    "xiangyun" => Chinese, xiangyun;
+    "huiwen" => Chinese, huiwen;
+    "coin-lattice" => Chinese, coin_lattice;
+    "leaves" => Botanical, leaves;
+    "vines" => Botanical, vines;
+    "blossoms" => Botanical, blossoms;
+    "ocean-waves" => Oceanic, ocean_waves;
+    "shells" => Oceanic, shells;
+    "ripples" => Oceanic, ripples;
+    "contour-map" => Topographic, topo_contours;
+    "ridgelines" => Topographic, ridgelines;
+    "terrain-tiles" => Topographic, terrain_tiles;
+    "night-sky" => Celestial, night_sky;
+    "orbits" => Celestial, orbits;
+    "star-chart" => Celestial, star_chart;
+    "deco-fans" => ArtDeco, deco_fans;
+    "deco-arches" => ArtDeco, deco_arches;
+    "sunburst" => ArtDeco, sunburst;
+    "bauhaus-grid" => Bauhaus, bauhaus_grid;
+    "bauhaus-composition" => Bauhaus, bauhaus_composition;
+    "bauhaus-shapes" => Bauhaus, bauhaus_shapes;
+    "arcade" => Architectural, arcade;
+    "facade" => Architectural, facade;
+    "truss" => Architectural, truss;
+    "honeycomb" => Tessellation, honeycomb;
+    "cairo" => Tessellation, cairo;
+    "truchet" => Tessellation, truchet;
 }
 
 pub fn find(key: &str) -> Option<usize> {
@@ -1569,8 +1677,11 @@ mod tests {
         for (i, p) in ALL.iter().enumerate() {
             assert_eq!(find(p.key), Some(i));
         }
-        for cat in Category::ALL {
-            assert!(ALL.iter().filter(|p| p.cat == cat).count() >= 5, "{cat:?}");
+        for (i, cat) in Category::ALL.into_iter().enumerate() {
+            // Die fünf ursprünglichen Kategorien haben je mindestens fünf
+            // Muster, die Motivkategorien je mindestens drei.
+            let min = if i < 5 { 5 } else { 3 };
+            assert!(ALL.iter().filter(|p| p.cat == cat).count() >= min, "{cat:?}");
             assert_eq!(Category::parse(cat.key()), Some(cat));
         }
     }
