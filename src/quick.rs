@@ -5,6 +5,9 @@
 //! Ausgabe- bzw. Eingabegeräten um (wie „Tonausgabe auswählen“ bei Windows 11);
 //! ein Klick macht das Gerät zum Standard (`audio.rs`).
 //!
+//! „>“ auf der WLAN-Kachel zeigt die verfügbaren Netze; ein Klick verbindet
+//! (`wifi.rs`).
+//!
 //! Funk-Schalter laufen über die WinRT-Radio-API auf einem eigenen Thread,
 //! weil deren Aufrufe asynchron sind und den UI-Thread nicht blockieren sollen.
 
@@ -27,6 +30,7 @@ use crate::status::{self, Net, Status};
 use crate::util::*;
 
 const WM_RADIOS: u32 = WM_APP + 20;
+const WM_NETWORKS: u32 = WM_APP + 21;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_POLL: usize = 1;
 
@@ -42,6 +46,10 @@ const ROW_GAP: i32 = 8;
 const CHEV: i32 = 32;
 /// Zeile in der Geräteliste.
 const DEV_ROW: i32 = 44;
+/// Breite des „>“-Teils der WLAN-Kachel.
+const TILE_CHEV: i32 = 30;
+/// WLAN-Liste: alle so viele Sekunden (Takt) neu lesen.
+const NET_EVERY: u32 = 4;
 /// Höchstens so viele Geräte zeigen (Fenster soll auf den Bildschirm passen).
 const MAX_DEVICES: usize = 10;
 const H: i32 = PAD + TILE_H + 28 + 16 + ROW + ROW_GAP + ROW + 16 + FOOT;
@@ -70,6 +78,13 @@ pub fn visible() -> bool {
     unsafe { !h.is_null() && IsWindowVisible(h) != 0 }
 }
 
+/// Zweite Seite der Schnelleinstellungen.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Audio(Flow),
+    Wifi,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Act {
     Wifi,
@@ -88,6 +103,14 @@ enum Act {
     Device(usize),
     /// „Weitere Lautstärkeeinstellungen“ unten auf der Geräteseite.
     MoreSound,
+    /// „>“ auf der WLAN-Kachel: Netzliste öffnen.
+    WifiList,
+    /// Netz Nr. i der Liste verbinden.
+    Network(usize),
+    /// Verbundenes Netz Nr. i trennen.
+    Disconnect(usize),
+    /// „Weitere WLAN-Einstellungen“ unten auf der Netzseite.
+    MoreWifi,
 }
 
 struct State {
@@ -95,9 +118,15 @@ struct State {
     fonts: Option<(HFONT, HFONT, HFONT)>, // normal, small, icons
     radios: Option<usize>,
     status: Option<Status>,
-    /// Offene Geräteliste (None = Hauptseite).
-    page: Option<Flow>,
+    /// Offene zweite Seite (None = Hauptseite).
+    page: Option<Page>,
     devices: Vec<Device>,
+    /// Sichtbare WLAN-Netze (None = wird noch gelesen).
+    networks: Option<Vec<crate::wifi::Network>>,
+    /// Netz, mit dem gerade verbunden wird, und Takte seit dem Klick.
+    joining: Option<(String, u32)>,
+    /// Takte seit Öffnen der Netzseite.
+    ticks: u32,
     /// Mikrofon stumm? None = kein Aufnahmegerät.
     mic: Option<bool>,
     mic_name: Option<String>,
@@ -207,7 +236,8 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     st.hits.clear();
     fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
     match st.page {
-        Some(flow) => draw_list(st, dc, fonts, w, flow),
+        Some(Page::Audio(flow)) => draw_list(st, dc, fonts, w, flow),
+        Some(Page::Wifi) => draw_networks(st, dc, fonts, w),
         None => draw_main(st, dc, fonts, w),
     }
     draw_footer(st, dc, fonts, w, h);
@@ -255,6 +285,83 @@ unsafe fn draw_list(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
     }
 }
 
+/// Netzseite: Zurück, Überschrift, Netze mit Signal, Schloss und Zustand.
+unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32) {
+    let d = st.dpi;
+    let x0 = px(d, PAD);
+    let y = px(d, PAD);
+    let back = RECT { left: x0 - px(d, 6), top: y, right: x0 - px(d, 6) + px(d, CHEV), bottom: y + px(d, ROW) };
+    icon_button(st, dc, fonts.2, back, "\u{E72B}", TEXT, Act::Back);
+    text(dc, t!("WLAN", "Wi-Fi"), &RECT { left: back.right + px(d, 8), top: y, right: w - x0, bottom: y + px(d, ROW) }, fonts.0, TEXT, LINE);
+    let mut ry = y + px(d, ROW + ROW_GAP);
+    let empty = RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) };
+    if st.radios.is_some_and(|b| b & WIFI_ON == 0) {
+        text(dc, t!("WLAN ist ausgeschaltet", "Wi-Fi is turned off"), &empty, fonts.0, DIM, LINE);
+        return;
+    }
+    let rows: Vec<(String, u32, bool, bool)> = match &st.networks {
+        None => {
+            text(dc, t!("Suche Netzwerke …", "Looking for networks …"), &empty, fonts.0, DIM, LINE);
+            return;
+        }
+        Some(v) if v.is_empty() => {
+            text(dc, t!("Keine Netzwerke gefunden", "No networks found"), &empty, fonts.0, DIM, LINE);
+            return;
+        }
+        Some(v) => v.iter().take(MAX_DEVICES).map(|n| (n.ssid.clone(), n.signal, n.secured, n.connected)).collect(),
+    };
+    let joining = st.joining.as_ref().map(|(s, _)| s.clone());
+    for (i, (ssid, signal, secured, connected)) in rows.into_iter().enumerate() {
+        let r = RECT { left: x0 - px(d, 6), top: ry, right: w - x0 + px(d, 6), bottom: ry + px(d, DEV_ROW - 4) };
+        let hov = inside(&r, st.mouse.0, st.mouse.1);
+        if hov || connected {
+            round(dc, &r, if hov && !connected { ACTIVE } else { HOVER }, px(d, 6));
+        }
+        if connected {
+            let m = (r.top + r.bottom) / 2;
+            round(dc, &RECT { left: r.left + px(d, 2), top: m - px(d, 8), right: r.left + px(d, 5), bottom: m + px(d, 8) }, accent(), px(d, 3));
+        }
+        let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
+        text(dc, crate::wifi::glyph(signal), &ir, fonts.2, TEXT, CENTER);
+        if secured {
+            // Kleines Schloss unten rechts am Signalsymbol.
+            let lr = RECT { left: ir.right - px(d, 14), top: r.top + px(d, 18), right: ir.right + px(d, 2), bottom: r.bottom - px(d, 2) };
+            text(dc, "\u{E72E}", &lr, fonts.1, SUBTEXT, CENTER);
+        }
+        let mut right = r.right - px(d, 8);
+        if connected {
+            // „Trennen“ als eigener Knopf, damit ein Klick auf die Zeile nicht trennt.
+            let label = t!("Trennen", "Disconnect");
+            let tw = text_width(dc, label, fonts.1) + px(d, 20);
+            let b = RECT { left: r.right - px(d, 6) - tw, top: r.top + px(d, 6), right: r.right - px(d, 6), bottom: r.bottom - px(d, 6) };
+            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { ACTIVE } else { BORDER }, px(d, 4));
+            text(dc, label, &b, fonts.1, TEXT, CENTER);
+            st.hits.push((b, Act::Disconnect(i)));
+            right = b.left - px(d, 6);
+        }
+        let status = if connected {
+            Some(t!("Verbunden", "Connected"))
+        } else if joining.as_deref() == Some(ssid.as_str()) {
+            Some(t!("Verbinde …", "Connecting …"))
+        } else {
+            None
+        };
+        let tr = RECT { left: ir.right + px(d, 8), right, ..r };
+        match status {
+            Some(sub) => {
+                let mid = (r.top + r.bottom) / 2;
+                text(dc, &ssid, &RECT { bottom: mid + px(d, 2), ..tr }, fonts.0, TEXT, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
+                text(dc, sub, &RECT { top: mid + px(d, 2), ..tr }, fonts.1, SUBTEXT, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            None => text(dc, &ssid, &tr, fonts.0, TEXT, LINE),
+        }
+        if !connected {
+            st.hits.push((r, Act::Network(i)));
+        }
+        ry += px(d, DEV_ROW);
+    }
+}
+
 unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32) {
     let d = st.dpi;
     let s = st.status.clone().unwrap_or(Status { net: Net::Offline, volume: 0.0, muted: true, battery: None });
@@ -269,7 +376,20 @@ unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
         _ => t!("WLAN", "Wi-Fi").to_string(),
     };
     let known = st.radios.is_some();
-    tile(st, dc, fonts, x0, y, "\u{E701}", &wifi_label, bits & WIFI_ON != 0, !known || bits & WIFI_PRESENT != 0, Act::Wifi);
+    let wifi_on = bits & WIFI_ON != 0;
+    tile(st, dc, fonts, x0, y, "\u{E701}", &wifi_label, wifi_on, !known || bits & WIFI_PRESENT != 0, Act::Wifi);
+    if !known || bits & WIFI_PRESENT != 0 {
+        // Rechter Teil der Kachel öffnet die Netzliste (wie bei Windows 11).
+        let r = RECT { left: x0 + px(d, TILE_W - TILE_CHEV), top: y, right: x0 + px(d, TILE_W), bottom: y + px(d, TILE_H) };
+        let hov = inside(&r, st.mouse.0, st.mouse.1);
+        let fg = if wifi_on { rgb(0, 0, 0) } else { TEXT };
+        if hov {
+            round(dc, &r, if wifi_on { rgb(140, 200, 245) } else { ACTIVE }, px(d, 8));
+        }
+        fill(dc, &RECT { left: r.left, top: r.top + px(d, 10), right: r.left + 1, bottom: r.bottom - px(d, 10) }, if wifi_on { rgb(0, 0, 0) } else { BORDER });
+        text(dc, "\u{E76C}", &r, fonts.1, fg, CENTER);
+        st.hits.push((r, Act::WifiList));
+    }
     tile(st, dc, fonts, x0 + px(d, TILE_W) + gap, y, "\u{E702}", "Bluetooth", bits & BT_ON != 0, !known || bits & BT_PRESENT != 0, Act::Bluetooth);
     tile(st, dc, fonts, x0 + 2 * (px(d, TILE_W) + gap), y, "\u{EBC6}", t!("Projizieren", "Project"), false, true, Act::Project);
 
@@ -327,13 +447,17 @@ unsafe fn draw_footer(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: 
     let foot = RECT { left: 0, top: h - px(d, FOOT), right: w, bottom: h };
     fill(dc, &foot, PANEL);
     fill(dc, &RECT { bottom: foot.top + 1, ..foot }, BORDER);
-    if st.page.is_some() {
+    if let Some(page) = st.page {
         let r = RECT { left: px(d, PAD - 6), top: foot.top + px(d, 8), right: w - px(d, PAD + 44), bottom: h - px(d, 8) };
         if inside(&r, st.mouse.0, st.mouse.1) {
             round(dc, &r, HOVER, px(d, 6));
         }
-        text(dc, t!("Weitere Lautstärkeeinstellungen", "More volume settings"), &RECT { left: r.left + px(d, 8), ..r }, fonts.0, TEXT, LINE);
-        st.hits.push((r, Act::MoreSound));
+        let (label, act) = match page {
+            Page::Audio(_) => (t!("Weitere Lautstärkeeinstellungen", "More volume settings"), Act::MoreSound),
+            Page::Wifi => (t!("Weitere WLAN-Einstellungen", "More Wi-Fi settings"), Act::MoreWifi),
+        };
+        text(dc, label, &RECT { left: r.left + px(d, 8), ..r }, fonts.0, TEXT, LINE);
+        st.hits.push((r, act));
     } else if let Some((p, charging)) = s.battery {
         let br = RECT { left: px(d, PAD - 6), top: foot.top + px(d, 8), right: px(d, PAD + 110), bottom: h - px(d, 8) };
         if inside(&br, st.mouse.0, st.mouse.1) {
@@ -381,6 +505,8 @@ pub unsafe fn toggle() {
         st.status = Some(status);
         st.page = None;
         st.devices.clear();
+        st.networks = None;
+        st.joining = None;
         st.height = H;
     });
     read_mic();
@@ -413,13 +539,29 @@ unsafe fn read_mic() {
 }
 
 /// Seite wechseln (None = Hauptseite) bzw. Liste neu lesen; passt die Höhe an.
-unsafe fn show_page(hwnd: HWND, page: Option<Flow>) {
-    let devices = page.map(audio::list).unwrap_or_default();
-    let height = if page.is_some() { list_height(devices.len()) } else { H };
-    let Some((old, dpi)) = with(|st| {
+unsafe fn show_page(hwnd: HWND, page: Option<Page>) {
+    let devices = match page {
+        Some(Page::Audio(flow)) => audio::list(flow),
+        _ => Vec::new(),
+    };
+    let opening_wifi = page == Some(Page::Wifi) && with(|st| st.page != Some(Page::Wifi)) == Some(true);
+    if opening_wifi {
+        // Sofort die bekannte Liste lesen und Windows neu suchen lassen.
+        crate::wifi::refresh(hwnd, WM_NETWORKS, true);
+    }
+    let Some((old, dpi, height)) = with(|st| {
+        if opening_wifi {
+            st.networks = None;
+            st.ticks = 0;
+        }
+        let height = match page {
+            Some(Page::Audio(_)) => list_height(devices.len()),
+            Some(Page::Wifi) => list_height(st.networks.as_ref().map_or(1, |v| v.len())),
+            None => H,
+        };
         st.page = page;
         st.devices = devices;
-        (std::mem::replace(&mut st.height, height), st.dpi)
+        (std::mem::replace(&mut st.height, height), st.dpi, height)
     }) else {
         return;
     };
@@ -492,6 +634,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 KillTimer(hwnd, TIMER_POLL);
                 return 0;
             }
+            let net_due = with(|st| {
+                if st.page != Some(Page::Wifi) {
+                    return false;
+                }
+                st.ticks += 1;
+                if let Some((_, n)) = st.joining.as_mut() {
+                    *n += 1;
+                    if *n > 20 {
+                        st.joining = None;
+                    }
+                }
+                st.ticks % NET_EVERY == 0
+            });
+            if net_due == Some(true) {
+                crate::wifi::refresh(hwnd, WM_NETWORKS, false);
+            }
             if with(|st| st.dragging) != Some(true) {
                 let s = status::poll();
                 let mic = status::mic_muted();
@@ -508,8 +666,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_RADIOS => {
-            with(|st| st.radios = Some(wp));
+            let was_on = with(|st| std::mem::replace(&mut st.radios, Some(wp)).map(|b| b & WIFI_ON != 0)).flatten();
+            // WLAN gerade eingeschaltet und Netzseite offen: neu suchen.
+            if wp & WIFI_ON != 0 && was_on == Some(false) && with(|st| st.page == Some(Page::Wifi)) == Some(true) {
+                crate::wifi::refresh(hwnd, WM_NETWORKS, true);
+            }
             InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_NETWORKS => {
+            if let Some(list) = crate::wifi::take() {
+                let on_page = with(|st| {
+                    if let Some((ssid, _)) = &st.joining {
+                        if list.iter().any(|n| n.connected && &n.ssid == ssid) {
+                            st.joining = None;
+                        }
+                    }
+                    st.networks = Some(list);
+                    st.page == Some(Page::Wifi)
+                });
+                if on_page == Some(true) {
+                    // Höhe an die Zahl der Netze anpassen.
+                    show_page(hwnd, Some(Page::Wifi));
+                }
+            }
             0
         }
         WM_MOUSEMOVE => {
@@ -576,7 +756,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     hide(hwnd);
                     shell_open("ms-settings:batterysaver", "", SW_SHOWNORMAL);
                 }
-                Some(Act::List(flow)) => show_page(hwnd, Some(flow)),
+                Some(Act::List(flow)) => show_page(hwnd, Some(Page::Audio(flow))),
+                Some(Act::WifiList) => {
+                    // Ausgeschaltet: erst einschalten, die Liste folgt.
+                    if with(|st| st.radios.is_some_and(|b| b & WIFI_PRESENT != 0 && b & WIFI_ON == 0)) == Some(true) {
+                        toggle_radio(RadioKind::WiFi);
+                    }
+                    show_page(hwnd, Some(Page::Wifi));
+                }
+                Some(Act::Network(i)) => {
+                    let pick = with(|st| st.networks.as_ref().and_then(|v| v.get(i).cloned())).flatten();
+                    if let Some(n) = pick {
+                        match crate::wifi::connect(&n) {
+                            crate::wifi::Join::Started => {
+                                with(|st| st.joining = Some((n.ssid.clone(), 0)));
+                            }
+                            crate::wifi::Join::NeedsPassword => {
+                                // Kennwort-Eingabe übernimmt die Netzwerkauswahl von Windows.
+                                hide(hwnd);
+                                shell_open("ms-availablenetworks:", "", SW_SHOWNORMAL);
+                            }
+                        }
+                    }
+                }
+                Some(Act::Disconnect(i)) => {
+                    if let Some(n) = with(|st| st.networks.as_ref().and_then(|v| v.get(i).cloned())).flatten() {
+                        crate::wifi::disconnect(&n);
+                        with(|st| st.joining = None);
+                    }
+                }
+                Some(Act::MoreWifi) => {
+                    hide(hwnd);
+                    shell_open("ms-settings:network-wifi", "", SW_SHOWNORMAL);
+                }
                 Some(Act::Back) => show_page(hwnd, None),
                 Some(Act::MicMute) => {
                     if let Some(m) = status::mic_muted() {
@@ -612,7 +824,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = xy(lp);
             let act = with(|st| st.hits.iter().rev().find(|(r, _)| inside(r, x, y)).map(|(_, a)| *a)).flatten();
             let uri = match act {
-                Some(Act::Wifi) => "ms-settings:network-wifi",
+                Some(Act::Wifi | Act::WifiList | Act::Network(_) | Act::Disconnect(_)) => "ms-settings:network-wifi",
                 Some(Act::Bluetooth) => "ms-settings:bluetooth",
                 Some(Act::Mute | Act::Slider | Act::List(_) | Act::MicMute | Act::Device(_)) => "ms-settings:sound",
                 Some(Act::Battery) => "ms-settings:powersleep",
@@ -678,6 +890,9 @@ pub unsafe fn create(inst: HINSTANCE) {
             status: None,
             page: None,
             devices: Vec::new(),
+            networks: None,
+            joining: None,
+            ticks: 0,
             mic: None,
             mic_name: None,
             height: H,

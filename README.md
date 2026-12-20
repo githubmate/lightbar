@@ -53,7 +53,7 @@ Honest answer, based on what was measured and built – including where it is *n
 - **Keyboard** – Win opens the Start menu; Win+S search, Win+X power-user menu, Win+A quick settings, Win+T moves keyboard focus into the taskbar (arrow keys, Enter, context-menu key, Esc)
 - **Screen readers** – UI Automation provider: the taskbar is exposed as a toolbar whose buttons have names, descriptions and can be invoked (Narrator, NVDA)
 - **System tray** – takes over the notification-area icons, overflow flyout that respects Windows' "show icon" settings, optional icons in the accent colour
-- **Quick settings** – Wi-Fi and Bluetooth toggles, project, volume slider, battery
+- **Quick settings** – Wi-Fi and Bluetooth toggles, a Wi-Fi network list (the „>“ on the Wi-Fi tile) to connect or disconnect, project, volume slider, battery
 - **Calendar flyout** with ISO week numbers
 - **Task Manager button** with a live CPU meter
 - **Glow edge** above the taskbar (Aurora, accent colour or neon) and subtle animations – optional

@@ -36,6 +36,7 @@ mod uia;
 mod usage;
 mod util;
 mod watchdog;
+mod wifi;
 
 use std::mem::zeroed;
 use std::ptr::{null, null_mut};
