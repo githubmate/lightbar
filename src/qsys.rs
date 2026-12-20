@@ -213,26 +213,81 @@ pub unsafe fn running(exe: &str) -> bool {
     !processes(exe).is_empty()
 }
 
+/// (pids to close, posts refused). Magnifier, Narrator and Live captions run
+/// with UIAccess, one integrity step above Lightbar: Windows (UIPI) refuses
+/// messages to their windows and termination by Lightbar.
+struct CloseCtx {
+    pids: Vec<u32>,
+    refused: usize,
+    posted: usize,
+}
+
 unsafe extern "system" fn close_cb(h: HWND, lp: LPARAM) -> BOOL {
-    let pids = &*(lp as *const Vec<u32>);
+    let ctx = &mut *(lp as *mut CloseCtx);
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
-    if pids.contains(&pid) && GetWindow(h, GW_OWNER).is_null() {
-        PostMessageW(h, WM_CLOSE, 0, 0);
+    if ctx.pids.contains(&pid) && GetWindow(h, GW_OWNER).is_null() && IsWindowVisible(h) != 0 {
+        if PostMessageW(h, WM_CLOSE, 0, 0) != 0 {
+            ctx.posted += 1;
+        } else {
+            ctx.refused += 1;
+        }
     }
     1
 }
 
-/// Close the top-level windows of a running app (as its own close button
-/// would) or start it. Used for Magnifier, Narrator and Live captions.
+/// The app's own exit shortcut: these apps register it themselves, so it
+/// works across the UIAccess boundary and without Explorer.
+fn exit_keys(exe: &str) -> Option<&'static [(u16, bool)]> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+    const MAG: [(u16, bool); 4] = [(VK_LWIN, false), (VK_ESCAPE, false), (VK_ESCAPE, true), (VK_LWIN, true)];
+    const NARRATOR: [(u16, bool); 6] = [(VK_LCONTROL, false), (VK_LWIN, false), (VK_RETURN, false), (VK_RETURN, true), (VK_LWIN, true), (VK_LCONTROL, true)];
+    const CAPTIONS: [(u16, bool); 6] = [(VK_LCONTROL, false), (VK_LWIN, false), (b'L' as u16, false), (b'L' as u16, true), (VK_LWIN, true), (VK_LCONTROL, true)];
+    match exe.to_ascii_lowercase().as_str() {
+        "magnify.exe" => Some(&MAG),
+        "narrator.exe" => Some(&NARRATOR),
+        "livecaptions.exe" => Some(&CAPTIONS),
+        _ => None,
+    }
+}
+
+/// Close a running app or start it. Used for Magnifier, Narrator and Live
+/// captions. Closing tries, in order: WM_CLOSE to its windows (as its close
+/// button would); if Windows refuses that, the app's own exit shortcut;
+/// if it still runs two seconds later, ending the process (where allowed).
 pub unsafe fn toggle_app(exe: &str) {
     let pids = processes(exe);
     if pids.is_empty() {
         let sys = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
         crate::util::shell_open(&format!(r"{sys}\System32\{exe}"), "", SW_SHOWNORMAL);
-    } else {
-        EnumWindows(Some(close_cb), &pids as *const Vec<u32> as LPARAM);
+        return;
     }
+    let mut ctx = CloseCtx { pids, refused: 0, posted: 0 };
+    EnumWindows(Some(close_cb), &mut ctx as *mut CloseCtx as LPARAM);
+    // Shortcut only when no close got through: it toggles, and would
+    // otherwise start the app again right after it closed.
+    if ctx.posted > 0 {
+        // Closing normally (Narrator may still ask to confirm): leave it be.
+        return;
+    }
+    crate::util::log(&format!("{exe}: close refused for {} window(s), using its exit shortcut", ctx.refused));
+    if let Some(keys) = exit_keys(exe) {
+        crate::util::send_keys(keys);
+    }
+    let exe = exe.to_string();
+    std::thread::spawn(move || unsafe {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        for pid in processes(&exe) {
+            use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if h.is_null() {
+                crate::util::log(&format!("{exe} still running, not allowed to end it (error {})", GetLastError()));
+                continue;
+            }
+            TerminateProcess(h, 0);
+            CloseHandle(h);
+        }
+    });
 }
 
 pub unsafe fn sticky_keys() -> bool {
