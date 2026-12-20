@@ -14,6 +14,7 @@ windows-core = "0.58"
 [dependencies.windows-sys]
 version = "0.59"
 features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
@@ -31,6 +32,8 @@ features = [
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
@@ -46,6 +49,7 @@ features = [
     "Win32_System_Threading",
     "Win32_System_Time",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_ColorSystem",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
@@ -61,6 +65,12 @@ features = [
     "Win32_UI_Accessibility",
     "Win32_System_Ole",
     "Devices_Radios",
+    # Quick settings: paired Bluetooth devices, mobile hotspot, BT audio connect.
+    "Devices_Enumeration",
+    "Networking_Connectivity",
+    "Networking_NetworkOperators",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Media_KernelStreaming",
     "Foundation",
     "Foundation_Collections",
     # Text Extractor: Windows-eigene OCR (keine Zusatzpakete).
