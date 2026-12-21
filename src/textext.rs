@@ -42,6 +42,9 @@ const FALLBACK_MAX_DIM: u32 = 2600;
 /// weitere Tastendrücke (höchstens ein Puffer gleichzeitig).
 static BUSY: AtomicBool = AtomicBool::new(false);
 static CLASS_DONE: AtomicBool = AtomicBool::new(false);
+/// Ordner des letzten gespeicherten Snips, für den Hinweis (relativ zum
+/// Benutzerprofil, z. B. „OneDrive\Pictures\Screenshots“ bei umgeleiteten Bildern).
+static SNIP_FOLDER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Eingefrorenes Bildschirmfoto: Speicher-DC mit ausgewählter Bitmap.
 /// Drop stellt die Auswahl wieder her und gibt beide frei.
@@ -305,7 +308,10 @@ unsafe fn finish_snip(hwnd: HWND) {
         let saved = match screenshot_path() {
             Some(path) => match save_png(&path, &buf, w, h) {
                 Ok(()) => {
-                    util::log(&format!("Snip: {}x{} gespeichert", w, h));
+                    util::log(&format!("Snip: {}x{} gespeichert: {}", w, h, path.display()));
+                    if let (Some(dir), Ok(mut f)) = (path.parent(), SNIP_FOLDER.lock()) {
+                        *f = display_folder(dir, std::env::var_os("USERPROFILE").as_deref().map(std::path::Path::new));
+                    }
                     true
                 }
                 Err(e) => {
@@ -385,6 +391,11 @@ unsafe fn set_clipboard_dib(buf: &[u8], w: i32, h: i32) -> bool {
     }
     CloseClipboard();
     ok
+}
+
+/// Ordner für den Hinweis: relativ zum Benutzerprofil, sonst voll.
+fn display_folder(dir: &std::path::Path, profile: Option<&std::path::Path>) -> String {
+    profile.and_then(|p| dir.strip_prefix(p).ok()).filter(|r| !r.as_os_str().is_empty()).unwrap_or(dir).display().to_string()
 }
 
 /// Dateiname wie bei Windows: „Screenshot 2026-12-19 135401.png“.
@@ -468,7 +479,10 @@ pub unsafe fn done(code: usize, chars: isize) {
     let text = match code {
         DONE_COPIED => tf!("Text kopiert ({} Zeichen)", "Text copied ({} characters)", chars),
         DONE_EMPTY => t!("Kein Text erkannt", "No text found").to_string(),
-        DONE_SNIP_SAVED => t!("Ausschnitt kopiert und unter Bilder\\Bildschirmfotos gespeichert", "Snip copied and saved to Pictures\\Screenshots").to_string(),
+        DONE_SNIP_SAVED => {
+            let folder = SNIP_FOLDER.lock().map(|f| f.clone()).unwrap_or_default();
+            tf!("Ausschnitt kopiert, gespeichert in {}", "Snip copied, saved in {}", folder)
+        }
         DONE_SNIP_COPIED => t!("Ausschnitt kopiert (nicht gespeichert)", "Snip copied (not saved)").to_string(),
         DONE_SNIP_FAILED => t!("Ausschnitt fehlgeschlagen", "Snip failed").to_string(),
         _ => t!("Texterkennung nicht verfügbar", "Text recognition unavailable").to_string(),
@@ -605,6 +619,15 @@ mod tests {
         assert_eq!(&d[hs..hs + 4], &[255, 0, 0, 255]); // erst die untere Zeile
         assert_eq!(&d[hs + 4..], &[0, 0, 255, 255]);
         assert_eq!(i32::from_le_bytes(d[8..12].try_into().unwrap()), 2);
+    }
+
+    #[test]
+    fn folder_is_shown_relative_to_profile() {
+        use std::path::Path;
+        let p = Some(Path::new(r"C:\Users\a"));
+        assert_eq!(display_folder(Path::new(r"C:\Users\a\OneDrive\Pictures\Screenshots"), p), r"OneDrive\Pictures\Screenshots");
+        assert_eq!(display_folder(Path::new(r"D:\Shots"), p), r"D:\Shots");
+        assert_eq!(display_folder(Path::new(r"D:\Shots"), None), r"D:\Shots");
     }
 
     #[test]
