@@ -99,6 +99,12 @@ unsafe fn register_restart() {
 }
 
 fn main() {
+    // Zwischenprozess für abgekoppelte Starts (Autostart, Arbeitsbereiche):
+    // Ziel starten und sofort enden, ohne Fenster, Protokoll oder Wächter.
+    if std::env::args().nth(1).as_deref() == Some(startup::DETACH_ARG) {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(startup::detach_main(&args));
+    }
     unsafe {
         // Aus einem Paket-Container (z. B. Terminal einer paketierten App) heraus
         // gestartet: außerhalb neu starten, sonst landen Daten im Container.
