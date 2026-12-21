@@ -88,10 +88,12 @@ impl Snap {
     }
 }
 
-/// Win+Shift+S: Ohne Explorer startet `ms-screenclip:` nicht; das Snipping
-/// Tool über seinen App-Ausführungsalias geht (dort dann „Neu“).
-pub fn snip() {
-    crate::apps::launch("Microsoft.ScreenSketch_8wekyb3d8bbwe!App");
+/// Win+Shift+S (nur im Shell-Modus): Ohne Explorer startet weder
+/// `ms-screenclip:` noch das Overlay hinter „Neu“ im Snipping Tool (beides
+/// geht über den Aktivierungsdienst in Explorer, 0x80040900). Daher Lightbars
+/// eigene Rechteckauswahl: Bild in die Zwischenablage und als PNG.
+pub unsafe fn snip() {
+    crate::textext::start_snip();
 }
 
 /// Win+Pfeil auf das aktive Fenster.

@@ -26,6 +26,12 @@ use crate::util::{self, w16};
 pub const DONE_COPIED: usize = 1;
 pub const DONE_EMPTY: usize = 2;
 pub const DONE_FAILED: usize = 3;
+/// Snip (Win+Shift+S im Shell-Modus): in der Zwischenablage und als PNG gespeichert.
+pub const DONE_SNIP_SAVED: usize = 4;
+/// Snip nur in der Zwischenablage (Speichern scheiterte).
+pub const DONE_SNIP_COPIED: usize = 5;
+/// Snip weder kopiert noch gespeichert.
+pub const DONE_SNIP_FAILED: usize = 6;
 
 /// Kleinste sinnvolle Auswahl (Pixel); kleiner = Klick, nichts erkennen.
 const MIN_SEL: i32 = 4;
@@ -151,7 +157,18 @@ impl Drop for Capture {
     }
 }
 
+/// Was mit der Auswahl geschieht.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    /// Text Extractor: OCR, Text in die Zwischenablage.
+    Text,
+    /// Bildschirmausschnitt (Ersatz für das Snipping-Tool-Overlay, das ohne
+    /// Explorer nicht startet): Bild in die Zwischenablage und als PNG.
+    Snip,
+}
+
 struct State {
+    mode: Mode,
     cap: Capture,
     anchor: Option<POINT>,
     cur: POINT,
@@ -173,6 +190,17 @@ fn dirty(a: &RECT, b: &RECT, pad: i32) -> RECT {
 
 /// Win+Shift+T (UI-Thread der Leiste).
 pub unsafe fn start() {
+    begin(Mode::Text);
+}
+
+/// Win+Shift+S im Shell-Modus (UI-Thread der Leiste). Das Overlay des
+/// Snipping Tools (ScreenClippingHost) wird über den Aktivierungsdienst in
+/// Explorer gestartet; ohne Explorer blinkt das Tool bei „Neu“ nur kurz.
+pub unsafe fn start_snip() {
+    begin(Mode::Snip);
+}
+
+unsafe fn begin(mode: Mode) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -186,7 +214,7 @@ pub unsafe fn start() {
         util::register_class(inst, &class, Some(proc_), 0);
     }
     let (x, y, w, h) = (cap.x, cap.y, cap.w, cap.h);
-    STATE.with(|s| *s.borrow_mut() = Some(State { cap, anchor: None, cur: POINT { x: 0, y: 0 } }));
+    STATE.with(|s| *s.borrow_mut() = Some(State { mode, cap, anchor: None, cur: POINT { x: 0, y: 0 } }));
     let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, class.as_ptr(), null(), WS_POPUP, x, y, w, h, null_mut(), null_mut(), inst, null());
     if hwnd.is_null() {
         util::log(&format!("Text Extractor: Fenster nicht angelegt ({})", GetLastError()));
@@ -209,6 +237,10 @@ unsafe fn close(hwnd: HWND, keep_busy: bool) {
 }
 
 unsafe fn finish(hwnd: HWND) {
+    if STATE.with(|s| s.borrow().as_ref().map(|st| st.mode)) == Some(Mode::Snip) {
+        finish_snip(hwnd);
+        return;
+    }
     let max_dim = windows::Media::Ocr::OcrEngine::MaxImageDimension().unwrap_or(FALLBACK_MAX_DIM);
     let px = STATE.with(|s| {
         let s = s.borrow();
@@ -249,6 +281,163 @@ unsafe fn finish(hwnd: HWND) {
     }
 }
 
+/// Snip: Ausschnitt in voller Größe in die Zwischenablage (UI-Thread, nur
+/// Kopieren), PNG-Speichern auf einem kurzlebigen Thread.
+unsafe fn finish_snip(hwnd: HWND) {
+    let px = STATE.with(|s| {
+        let s = s.borrow();
+        let st = s.as_ref()?;
+        let a = st.anchor?;
+        let r = sel_rect(a, st.cur);
+        if r.right - r.left < MIN_SEL || r.bottom - r.top < MIN_SEL {
+            return None;
+        }
+        st.cap.pixels(&r, u32::MAX)
+    });
+    let Some((buf, w, h)) = px else {
+        close(hwnd, false);
+        return;
+    };
+    close(hwnd, true);
+    let copied = set_clipboard_dib(&buf, w, h);
+    let spawned = std::thread::Builder::new().name("snip".into()).stack_size(256 * 1024).spawn(move || {
+        let _com = util::ComGuard::mta();
+        let saved = match screenshot_path() {
+            Some(path) => match save_png(&path, &buf, w, h) {
+                Ok(()) => {
+                    util::log(&format!("Snip: {}x{} gespeichert", w, h));
+                    true
+                }
+                Err(e) => {
+                    util::log(&format!("Snip: PNG nicht gespeichert (0x{:08X})", e.code().0));
+                    false
+                }
+            },
+            None => {
+                util::log("Snip: Ordner Bildschirmfotos nicht gefunden");
+                false
+            }
+        };
+        drop(buf);
+        let code = match (copied, saved) {
+            (_, true) => DONE_SNIP_SAVED,
+            (true, false) => DONE_SNIP_COPIED,
+            (false, false) => DONE_SNIP_FAILED,
+        };
+        unsafe { PostMessageW(crate::bar::hwnd(), crate::bar::WM_BAR_TEXTEXT, code, 0) };
+        BUSY.store(false, Ordering::Release);
+    });
+    if let Err(e) = spawned {
+        util::log(&format!("Snip: Thread nicht gestartet: {e}"));
+        BUSY.store(false, Ordering::Release);
+        done(if copied { DONE_SNIP_COPIED } else { DONE_SNIP_FAILED }, 0);
+    }
+}
+
+/// BGRA (oben beginnend) als CF_DIB in unten beginnender Zeilenfolge.
+fn dib_bytes(buf: &[u8], w: i32, h: i32) -> Vec<u8> {
+    let stride = w as usize * 4;
+    let mut hdr: BITMAPINFOHEADER = unsafe { zeroed() };
+    hdr.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    hdr.biWidth = w;
+    hdr.biHeight = h; // unten beginnend: liest jedes Programm
+    hdr.biPlanes = 1;
+    hdr.biBitCount = 32;
+    hdr.biCompression = BI_RGB;
+    hdr.biSizeImage = (stride * h as usize) as u32;
+    let mut out = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + buf.len());
+    // SAFETY: BITMAPINFOHEADER ist ein POD-Struct ohne Füllbytes.
+    out.extend_from_slice(unsafe { std::slice::from_raw_parts(&hdr as *const _ as *const u8, size_of::<BITMAPINFOHEADER>()) });
+    for row in buf.chunks_exact(stride).rev() {
+        out.extend_from_slice(row);
+    }
+    out
+}
+
+unsafe fn set_clipboard_dib(buf: &[u8], w: i32, h: i32) -> bool {
+    use windows_sys::Win32::System::DataExchange::*;
+    use windows_sys::Win32::System::Memory::*;
+    const CF_DIB: u32 = 8;
+    let bytes = dib_bytes(buf, w, h);
+    let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+    if mem.is_null() {
+        util::log("Snip: kein Speicher für die Zwischenablage");
+        return false;
+    }
+    let p = GlobalLock(mem) as *mut u8;
+    if p.is_null() {
+        GlobalFree(mem);
+        return false;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+    GlobalUnlock(mem);
+    drop(bytes);
+    if OpenClipboard(crate::bar::hwnd()) == 0 {
+        util::log(&format!("Snip: Zwischenablage belegt ({})", GetLastError()));
+        GlobalFree(mem);
+        return false;
+    }
+    EmptyClipboard();
+    // Gehört danach der Zwischenablage; nur bei Fehler selbst freigeben.
+    let ok = !SetClipboardData(CF_DIB, mem as HANDLE).is_null();
+    if !ok {
+        GlobalFree(mem);
+    }
+    CloseClipboard();
+    ok
+}
+
+/// Dateiname wie bei Windows: „Screenshot 2026-12-19 135401.png“.
+fn screenshot_name(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16, n: u32) -> String {
+    let base = format!("Screenshot {y:04}-{mo:02}-{d:02} {h:02}{mi:02}{s:02}");
+    if n <= 1 {
+        format!("{base}.png")
+    } else {
+        format!("{base} ({n}).png")
+    }
+}
+
+/// Neuer Pfad in „Bilder\Bildschirmfotos“ (bekannter Ordner, wird bei Bedarf angelegt).
+unsafe fn screenshot_path() -> Option<std::path::PathBuf> {
+    use windows::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_CREATE};
+    let folder = |id| -> Option<std::path::PathBuf> {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s.map(std::path::PathBuf::from)
+    };
+    let dir = folder(&FOLDERID_Screenshots).or_else(|| folder(&FOLDERID_Pictures))?;
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
+    windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+    (1..100u32)
+        .map(|n| dir.join(screenshot_name(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, n)))
+        .find(|p| !p.exists())
+}
+
+/// BGRA-Puffer als PNG (Windows Imaging Component, Teil von Windows).
+fn save_png(path: &std::path::Path, buf: &[u8], w: i32, h: i32) -> windows::core::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    unsafe {
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bmp = f.CreateBitmapFromMemory(w as u32, h as u32, &GUID_WICPixelFormat32bppBGR, w as u32 * 4, buf)?;
+        let stream = f.CreateStream()?;
+        let wp = w16(&path.to_string_lossy());
+        stream.InitializeFromFilename(PCWSTR(wp.as_ptr()), windows::Win32::Foundation::GENERIC_WRITE.0)?;
+        let enc = f.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+        enc.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+        let frame = frame.ok_or_else(windows::core::Error::empty)?;
+        frame.Initialize(None)?;
+        frame.WriteSource(&bmp, std::ptr::null())?;
+        frame.Commit()?;
+        enc.Commit()?;
+        Ok(())
+    }
+}
+
 /// Texterkennung (eigener Thread, MTA). Zeilen mit CRLF getrennt.
 fn recognize(buf: Vec<u8>, w: i32, h: i32) -> windows::core::Result<String> {
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
@@ -279,6 +468,9 @@ pub unsafe fn done(code: usize, chars: isize) {
     let text = match code {
         DONE_COPIED => tf!("Text kopiert ({} Zeichen)", "Text copied ({} characters)", chars),
         DONE_EMPTY => t!("Kein Text erkannt", "No text found").to_string(),
+        DONE_SNIP_SAVED => t!("Ausschnitt kopiert und unter Bilder\\Bildschirmfotos gespeichert", "Snip copied and saved to Pictures\\Screenshots").to_string(),
+        DONE_SNIP_COPIED => t!("Ausschnitt kopiert (nicht gespeichert)", "Snip copied (not saved)").to_string(),
+        DONE_SNIP_FAILED => t!("Ausschnitt fehlgeschlagen", "Snip failed").to_string(),
         _ => t!("Texterkennung nicht verfügbar", "Text recognition unavailable").to_string(),
     };
     crate::taskview::osd_text(text);
@@ -401,6 +593,24 @@ mod tests {
     fn selection_is_normalized() {
         let r = sel_rect(POINT { x: 50, y: 10 }, POINT { x: 5, y: 40 });
         assert_eq!((r.left, r.top, r.right, r.bottom), (5, 10, 50, 40));
+    }
+
+    #[test]
+    fn dib_is_bottom_up_with_header() {
+        // 1x2: obere Zeile rot, untere blau (BGRA).
+        let buf = [0, 0, 255, 255, 255, 0, 0, 255];
+        let d = dib_bytes(&buf, 1, 2);
+        let hs = size_of::<BITMAPINFOHEADER>();
+        assert_eq!(d.len(), hs + 8);
+        assert_eq!(&d[hs..hs + 4], &[255, 0, 0, 255]); // erst die untere Zeile
+        assert_eq!(&d[hs + 4..], &[0, 0, 255, 255]);
+        assert_eq!(i32::from_le_bytes(d[8..12].try_into().unwrap()), 2);
+    }
+
+    #[test]
+    fn screenshot_names_match_windows() {
+        assert_eq!(screenshot_name(2026, 12, 9, 7, 5, 3, 1), "Screenshot 2026-12-09 070503.png");
+        assert_eq!(screenshot_name(2026, 12, 9, 7, 5, 3, 2), "Screenshot 2026-12-09 070503 (2).png");
     }
 
     #[test]

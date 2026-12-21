@@ -63,7 +63,7 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("snap_right", Named::SnapRight, "Win+Right", "Snap window right (shell mode)"),
     ("maximize", Named::SnapUp, "Win+Up", "Maximize window (shell mode)"),
     ("restore_minimize", Named::SnapDown, "Win+Down", "Restore or minimize window (shell mode)"),
-    ("snip", Named::Snip, "Win+Shift+S", "Snipping Tool (shell mode)"),
+    ("snip", Named::Snip, "Win+Shift+S", "Screen snip to clipboard and Pictures\\Screenshots (shell mode)"),
     ("text_extractor", Named::TextExtract, "Win+Shift+T", "Text Extractor: copy text from a screen region (OCR)"),
     ("advanced_paste", Named::AdvancedPaste, "Win+Shift+V", "Advanced Paste menu: plain text, Markdown, JSON, file, AI actions"),
     ("paste_plain", Named::PastePlain, "Win+Ctrl+Alt+V", "Paste clipboard as plain text"),
