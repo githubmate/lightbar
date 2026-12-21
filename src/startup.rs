@@ -75,8 +75,65 @@ unsafe fn expand(s: &str) -> String {
     String::from_utf16_lossy(&buf[..n - 1])
 }
 
-/// Befehlszeile starten (wie Explorer: ohne Shell, mit eigenem Prozess).
+/// Befehlszeile starten (wie Explorer: ohne Shell, mit eigenem Prozess),
+/// über einen kurzlebigen Zwischenprozess (siehe `detached`).
 pub(crate) unsafe fn run_command(cmd: &str) -> bool {
+    detached("cmd", cmd).unwrap_or_else(|| run_direct(cmd))
+}
+
+/// Datei öffnen wie ein Doppelklick (Autostart-Ordner), ebenfalls abgekoppelt.
+unsafe fn open_detached(path: &str) -> bool {
+    detached("open", path).unwrap_or_else(|| crate::util::shell_exec("open", path, ""))
+}
+
+/// Zwischenprozess: `lightbar.exe --detach cmd|open <Ziel>`.
+pub const DETACH_ARG: &str = "--detach";
+
+/// Startet das Ziel über `lightbar.exe --detach …`, der es startet und sofort
+/// endet. So ist Lightbar nicht der (lebende) Elternprozess: Der Task-Manager
+/// ordnet Programme sonst samt all ihren Hilfsprozessen (WebView2 & Co.) unter
+/// Lightbar ein und zählt ihren Speicher dort mit. Explorer nimmt er von
+/// dieser Gruppierung aus, Lightbar als Shell nicht.
+/// `None`, wenn der Zwischenprozess nicht lief (dann direkt starten).
+unsafe fn detached(mode: &str, target: &str) -> Option<bool> {
+    let exe = std::env::current_exe().ok()?;
+    let status = std::process::Command::new(exe).args([DETACH_ARG, mode, target]).status().ok()?;
+    // Exit-Code 2: unbekannter Modus (ältere exe nach Update) – direkt starten.
+    match status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+/// Im Zwischenprozess (`main`, vor allem anderen): Ziel starten, Exit-Code
+/// 0 = gestartet, 1 = fehlgeschlagen, 2 = unbekannter Modus.
+pub fn detach_main(args: &[String]) -> i32 {
+    let ok = match (args.first().map(String::as_str), args.get(1)) {
+        (Some("cmd"), Some(cmd)) => unsafe { run_direct(cmd) },
+        (Some("open"), Some(path)) => unsafe { open_now(path) },
+        _ => return 2,
+    };
+    if ok { 0 } else { 1 }
+}
+
+/// ShellExecuteEx mit SEE_MASK_NOASYNC: kehrt erst zurück, wenn der Start
+/// übergeben ist – der Zwischenprozess endet gleich danach.
+unsafe fn open_now(path: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let _com = crate::util::ComGuard::sta();
+    let (verb, file) = (w16("open"), w16(path));
+    let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&mut info) != 0
+}
+
+unsafe fn run_direct(cmd: &str) -> bool {
     let mut line = w16(&expand(cmd));
     let mut si: STARTUPINFOW = std::mem::zeroed();
     si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -152,7 +209,7 @@ unsafe fn run_all() {
                 off += 1;
                 continue;
             }
-            count(crate::util::shell_exec("open", &e.path().to_string_lossy(), ""));
+            count(open_detached(&e.path().to_string_lossy()));
         }
     }
     log(&format!("Autostart: {started} gestartet, {failed} fehlgeschlagen, {off} abgeschaltet"));
