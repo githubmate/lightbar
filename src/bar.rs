@@ -3801,7 +3801,7 @@ thread_local! {
     static SLIDES: RefCell<HashMap<isize, Slide>> = RefCell::new(HashMap::new());
 }
 
-fn autohide_on() -> bool {
+pub fn autohide_on() -> bool {
     AUTOHIDE.load(Ordering::Relaxed)
 }
 
@@ -5196,7 +5196,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // AppBar & Co. gehören weiter Explorer.
             let ex = tray::explorer_tray(hwnd);
             if ex.is_null() {
-                return 0;
+                // Ohne Explorer (Shell-Modus): AppBars anderer Apps selbst bedienen.
+                return crate::appbars::serve(lp).unwrap_or(0);
             }
             if let Some(r) = forward_appbar(ex, wp, lp) {
                 return r;

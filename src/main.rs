@@ -10,6 +10,7 @@ mod i18n;
 mod ai;
 mod ai_tools;
 mod anim;
+mod appbars;
 mod apps;
 mod audio;
 mod awake;
