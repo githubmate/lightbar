@@ -10,6 +10,7 @@ mod i18n;
 mod ai;
 mod ai_tools;
 mod anim;
+mod appbars;
 mod apps;
 mod audio;
 mod awake;
@@ -27,7 +28,9 @@ mod keyhook;
 mod menus;
 mod preview;
 mod paste;
+mod qsys;
 mod quick;
+mod sysicons;
 mod settings;
 mod shell;
 mod shellmode;
@@ -267,6 +270,7 @@ fn main() {
         taskband::create(inst, bar::hwnd());
         start::create(inst);
         quick::create(inst);
+        sysicons::create(inst);
         tooltip::create(inst);
         preview::create(inst);
         if shellmode::active() {
@@ -295,6 +299,7 @@ fn main() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        sysicons::shutdown();
         toasts::stop();
         // Fenster anderer Desktops nicht versteckt zurücklassen.
         vdesk::recover();

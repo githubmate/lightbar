@@ -497,7 +497,37 @@ pub unsafe fn shell_exec(verb: &str, target: &str, args: &str) -> bool {
     shell_exec_show(verb, target, args, SW_SHOWNORMAL)
 }
 
+/// Ersatz für eine `ms-settings:`-Seite im Shell-Modus: Ohne Explorer startet
+/// die Einstellungen-App nicht (sie hängt ~45 s und erscheint nie), also das
+/// klassische Gegenstück: (Programm, Argumente). Rein, testbar.
+pub fn settings_fallback(uri: &str) -> (&'static str, &'static str) {
+    let u = uri.split_once(':').map_or("", |(_, r)| r).to_ascii_lowercase();
+    let cpl = |c: &'static str| ("control.exe", c);
+    match u.as_str() {
+        "apps-volume" => ("sndvol.exe", ""),
+        _ if u.starts_with("sound") => cpl("mmsys.cpl"),
+        _ if u.starts_with("network") => cpl("ncpa.cpl"),
+        _ if u.starts_with("power") || u.starts_with("battery") => cpl("powercfg.cpl"),
+        _ if u.starts_with("mouse") || u.starts_with("devices-touchpad") => cpl("main.cpl"),
+        _ if u.starts_with("dateandtime") => cpl("timedate.cpl"),
+        _ if u.starts_with("appsfeatures") => cpl("appwiz.cpl"),
+        _ if u.starts_with("regionformatting") || u.starts_with("regionlanguage") => cpl("intl.cpl"),
+        _ if u.starts_with("easeofaccess") => cpl("access.cpl"),
+        _ if u.starts_with("about") => ("sysdm.cpl", ""),
+        _ if u.starts_with("yourinfo") => ("netplwiz.exe", ""),
+        _ if u.starts_with("devicediscovery") => ("DevicePairingWizard.exe", ""),
+        _ if u.starts_with("bluetooth") => cpl("bthprops.cpl"),
+        _ => ("control.exe", ""),
+    }
+}
+
 unsafe fn shell_exec_show(verb: &str, target: &str, args: &str, show: i32) -> bool {
+    // Einstellungsseiten im Shell-Modus über die Systemsteuerung (s. o.).
+    if target.to_ascii_lowercase().starts_with("ms-settings") && crate::shellmode::active() && crate::tray::explorer_tray(crate::bar::hwnd()).is_null() {
+        let (exe, a) = settings_fallback(target);
+        log(&format!("{target}: Einstellungen-App läuft ohne Explorer nicht, öffne {exe} {a}"));
+        return shell_exec_show(verb, exe, a, show);
+    }
     let (t, a, v) = (w16(target), w16(args), w16(verb));
     let r = ShellExecuteW(
         null_mut(),
@@ -652,7 +682,19 @@ impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
 
 #[cfg(test)]
 mod tests {
-    use super::write_atomic;
+    use super::{settings_fallback, write_atomic};
+
+    #[test]
+    fn settings_pages_map_to_control_panel() {
+        assert_eq!(settings_fallback("ms-settings:network-status"), ("control.exe", "ncpa.cpl"));
+        assert_eq!(settings_fallback("ms-settings:sound"), ("control.exe", "mmsys.cpl"));
+        assert_eq!(settings_fallback("ms-settings:apps-volume"), ("sndvol.exe", ""));
+        assert_eq!(settings_fallback("ms-settings:powersleep"), ("control.exe", "powercfg.cpl"));
+        assert_eq!(settings_fallback("ms-settings:batterysaver"), ("control.exe", "powercfg.cpl"));
+        assert_eq!(settings_fallback("ms-settings-connectabledevices:devicediscovery"), ("DevicePairingWizard.exe", ""));
+        assert_eq!(settings_fallback("ms-settings:"), ("control.exe", ""));
+        assert_eq!(settings_fallback("ms-settings:camera"), ("control.exe", ""));
+    }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("lightbar-test-{tag}-{}", std::process::id()));
