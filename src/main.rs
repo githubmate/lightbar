@@ -50,6 +50,7 @@ mod usage;
 mod util;
 mod vdesk;
 mod watchdog;
+mod wifi;
 mod welcome;
 mod winops;
 mod winstyle;

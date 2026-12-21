@@ -4,7 +4,8 @@
 //! Studioeffekte, geteilte Audiowiedergabe, Lautstärkeregler, Mikrofon,
 //! Akkustand und Energiemodus, Einstellungen (wie bei Windows 11).
 //!
-//! Zweite Seiten: Bluetooth-Geräte (verbinden/trennen), Barrierefreiheit
+//! Zweite Seiten: WLAN-Netze (verbinden, mit Kennwortabfrage, trennen;
+//! `wifi.rs`), Bluetooth-Geräte (verbinden/trennen), Barrierefreiheit
 //! (Lupe, Sprachausgabe, Liveuntertitel, Einrastfunktion) und Akku/Energie.
 //! Die Systemaufrufe dazu stehen in `qsys.rs`.
 //!
@@ -36,6 +37,17 @@ use crate::util::*;
 const WM_RADIOS: u32 = WM_APP + 20;
 /// Bluetooth-Geräteliste fertig (liegt in `BT_RESULT`).
 const WM_BTLIST: u32 = WM_APP + 21;
+/// WLAN-Netzliste fertig (`wifi::take`).
+const WM_NETWORKS: u32 = WM_APP + 22;
+/// Enter bzw. Esc im Kennwortfeld.
+const WM_PW_SUBMIT: u32 = WM_APP + 23;
+const WM_PW_CANCEL: u32 = WM_APP + 24;
+/// WLAN-Liste: alle so viele Takte (Sekunden) neu lesen.
+const NET_EVERY: u32 = 4;
+/// So viele Takte auf eine Verbindung warten.
+const JOIN_TICKS: u32 = 20;
+/// Höhe der Kennwortzeile unter dem gewählten Netz.
+const PW_H: i32 = 44;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_POLL: usize = 1;
 
@@ -81,6 +93,7 @@ const HOT_ON: usize = 128;
 /// Zweite Seiten der Schnelleinstellungen.
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Wifi,
     /// Tonausgabe bzw. -eingabe auswählen.
     Audio(Flow),
     Bluetooth,
@@ -118,6 +131,14 @@ enum Act {
     Bluetooth,
     /// „>“ der Bluetooth-Kachel: Geräteliste.
     BtPage,
+    /// „>“ der WLAN-Kachel: Netzliste.
+    WifiList,
+    /// Netz i verbinden (bzw. Kennwort abfragen).
+    Network(usize),
+    /// Verbundenes Netz i trennen.
+    Disconnect(usize),
+    /// „Verbinden“ neben dem Kennwortfeld.
+    PwSubmit,
     Airplane,
     NightLight,
     Hotspot,
@@ -166,6 +187,17 @@ struct State {
     bt: Option<Vec<crate::qsys::BtDevice>>,
     /// Gerät, das gerade verbunden/getrennt wird.
     bt_busy: Option<usize>,
+    /// Sichtbare WLAN-Netze (None = wird gelesen).
+    networks: Option<Vec<crate::wifi::Network>>,
+    /// Netz, mit dem gerade verbunden wird, Takte seitdem, mit neuem Profil?
+    joining: Option<(crate::wifi::Network, u32, bool)>,
+    /// Verbindung zu diesem Netz kam nicht zustande (Hinweis in der Liste).
+    join_failed: Option<String>,
+    /// Kennwortabfrage offen für Netz i; Kennwort zu kurz/lang?
+    pw_for: Option<usize>,
+    pw_error: bool,
+    /// Takte seit Öffnen der Netzseite.
+    ticks: u32,
     power: Option<crate::qsys::PowerMode>,
     battery: Option<(u8, bool, Option<u32>, bool)>,
     devices: Vec<Device>,
@@ -361,6 +393,7 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
         Some(Page::Bluetooth) => draw_bt(st, dc, fonts, w),
         Some(Page::Access) => draw_access(st, dc, fonts, w),
         Some(Page::Power) => draw_power(st, dc, fonts, w),
+        Some(Page::Wifi) => draw_networks(st, dc, fonts, w),
         None => draw_main(st, dc, fonts, w),
     }
     draw_footer(st, dc, fonts, w, h);
@@ -435,6 +468,110 @@ unsafe fn draw_bt(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32)
         text(dc, status, &RECT { top: mid, bottom: r.bottom - px(d, 2), ..nr }, fonts.1, DIM, LINE);
         ry += px(d, DEV_ROW);
     }
+}
+
+/// Oberkante der Netzzeile i (unter einer offenen Kennwortzeile verschoben).
+fn net_row_top(d: u32, i: usize, pw_for: Option<usize>) -> i32 {
+    let shift = pw_for.is_some_and(|p| i > p) as i32 * PW_H;
+    px(d, PAD + ROW + ROW_GAP + i as i32 * DEV_ROW + shift)
+}
+
+/// Netzseite: Netze mit Signal, Schloss und Zustand; Kennwortzeile unter dem
+/// gewählten Netz (das Eingabefeld ist ein echtes EDIT-Fenster darüber).
+unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32) {
+    let d = st.dpi;
+    let x0 = px(d, PAD);
+    let ry = page_header(st, dc, fonts, w, t!("WLAN", "Wi-Fi"));
+    let empty = RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) };
+    if st.radios.is_some_and(|b| b & WIFI_ON == 0) {
+        text(dc, t!("WLAN ist ausgeschaltet", "Wi-Fi is turned off"), &empty, fonts.0, DIM, LINE);
+        return;
+    }
+    let rows: Vec<(String, u32, bool, bool)> = match &st.networks {
+        None => {
+            text(dc, t!("Suche Netzwerke …", "Looking for networks…"), &empty, fonts.0, DIM, LINE);
+            return;
+        }
+        Some(v) if v.is_empty() => {
+            text(dc, t!("Keine Netzwerke gefunden", "No networks found"), &empty, fonts.0, DIM, LINE);
+            return;
+        }
+        Some(v) => v.iter().take(MAX_DEVICES).map(|n| (n.ssid.clone(), n.signal, n.secured, n.connected)).collect(),
+    };
+    let joining = st.joining.as_ref().map(|(n, _, _)| n.ssid.clone());
+    let (pw_for, pw_error) = (st.pw_for, st.pw_error);
+    for (i, (ssid, signal, secured, connected)) in rows.into_iter().enumerate() {
+        let top = net_row_top(d, i, pw_for);
+        let r = RECT { left: x0 - px(d, 6), top, right: w - x0 + px(d, 6), bottom: top + px(d, DEV_ROW - 4) };
+        let hov = inside(&r, st.mouse.0, st.mouse.1);
+        if hov || connected || pw_for == Some(i) {
+            round(dc, &RECT { bottom: if pw_for == Some(i) { r.bottom + px(d, PW_H) } else { r.bottom }, ..r }, if hov && !connected { ACTIVE } else { HOVER }, px(d, 6));
+        }
+        if connected {
+            let m = (r.top + r.bottom) / 2;
+            round(dc, &RECT { left: r.left + px(d, 2), top: m - px(d, 8), right: r.left + px(d, 5), bottom: m + px(d, 8) }, accent(), px(d, 3));
+        }
+        let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
+        text(dc, crate::wifi::glyph(signal), &ir, fonts.2, TEXT, CENTER);
+        if secured {
+            // Kleines Schloss unten rechts am Signalsymbol.
+            let lr = RECT { left: ir.right - px(d, 14), top: r.top + px(d, 18), right: ir.right + px(d, 2), bottom: r.bottom - px(d, 2) };
+            text(dc, "\u{E72E}", &lr, fonts.1, SUBTEXT, CENTER);
+        }
+        let mut right = r.right - px(d, 8);
+        if connected {
+            // „Trennen“ als eigener Knopf, damit ein Klick auf die Zeile nicht trennt.
+            let label = t!("Trennen", "Disconnect");
+            let tw = text_width(dc, label, fonts.1) + px(d, 20);
+            let b = RECT { left: r.right - px(d, 6) - tw, top: r.top + px(d, 6), right: r.right - px(d, 6), bottom: r.bottom - px(d, 6) };
+            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { ACTIVE } else { BORDER }, px(d, 4));
+            text(dc, label, &b, fonts.1, TEXT, CENTER);
+            st.hits.push((b, Act::Disconnect(i)));
+            right = b.left - px(d, 6);
+        }
+        let status = if connected {
+            Some(t!("Verbunden", "Connected"))
+        } else if joining.as_deref() == Some(ssid.as_str()) {
+            Some(t!("Verbinde …", "Connecting…"))
+        } else if st.join_failed.as_deref() == Some(ssid.as_str()) {
+            Some(t!("Keine Verbindung – Kennwort prüfen", "Couldn't connect – check the password"))
+        } else if pw_for == Some(i) {
+            Some(if pw_error { t!("Kennwort: 8 bis 63 Zeichen", "Password: 8 to 63 characters") } else { t!("Netzwerkkennwort eingeben", "Enter the network security key") })
+        } else {
+            None
+        };
+        let tr = RECT { left: ir.right + px(d, 8), right, ..r };
+        match status {
+            Some(sub) => {
+                let mid = (r.top + r.bottom) / 2;
+                text(dc, &ssid, &RECT { bottom: mid + px(d, 2), ..tr }, fonts.0, TEXT, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let c = if pw_error && pw_for == Some(i) { rgb(255, 153, 164) } else { SUBTEXT };
+                text(dc, sub, &RECT { top: mid + px(d, 2), ..tr }, fonts.1, c, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+            }
+            None => text(dc, &ssid, &tr, fonts.0, TEXT, LINE),
+        }
+        if !connected {
+            st.hits.push((r, Act::Network(i)));
+        }
+        if pw_for == Some(i) {
+            // Feldhintergrund (das EDIT liegt darin) und „Verbinden“.
+            let (f, b) = pw_rects(d, w, top);
+            round(dc, &RECT { left: f.left - px(d, 6), top: f.top - px(d, 4), right: f.right + px(d, 6), bottom: f.bottom + px(d, 4) }, ACTIVE, px(d, 4));
+            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { rgb(140, 200, 245) } else { accent() }, px(d, 4));
+            text(dc, t!("Verbinden", "Connect"), &b, fonts.1, rgb(0, 0, 0), CENTER);
+            st.hits.push((b, Act::PwSubmit));
+        }
+    }
+}
+
+/// Eingabefeld und „Verbinden“-Knopf der Kennwortzeile unter der Netzzeile `top`.
+fn pw_rects(d: u32, w: i32, top: i32) -> (RECT, RECT) {
+    let x0 = px(d, PAD);
+    let y = top + px(d, DEV_ROW - 4) + px(d, 8);
+    let h = px(d, 24);
+    let b = RECT { left: w - x0 - px(d, 90), top: y - px(d, 2), right: w - x0, bottom: y + h + px(d, 2) };
+    let f = RECT { left: x0 + px(d, 40), top: y, right: b.left - px(d, 14), bottom: y + h };
+    (f, b)
 }
 
 /// Barrierefreiheit: Lupe, Sprachausgabe, Liveuntertitel, Einrastfunktion.
@@ -544,7 +681,7 @@ unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
     let known = st.radios.is_some();
     let col = |i: i32| x0 + i * (px(d, TILE_W) + gap);
     let row = |i: i32| y + i * px(d, TILE_H + 28 + TILE_GAP);
-    tile(st, dc, fonts, col(0), row(0), "\u{E701}", &wifi_label, bits & WIFI_ON != 0, !known || bits & WIFI_PRESENT != 0, Act::Wifi);
+    split_tile(st, dc, fonts, col(0), row(0), "\u{E701}", &wifi_label, bits & WIFI_ON != 0, !known || bits & WIFI_PRESENT != 0, Act::Wifi, Act::WifiList);
     split_tile(st, dc, fonts, col(1), row(0), "\u{E702}", "Bluetooth", bits & BT_ON != 0, !known || bits & BT_PRESENT != 0, Act::Bluetooth, Act::BtPage);
     tile(st, dc, fonts, col(2), row(0), "\u{E709}", t!("Flugzeugmodus", "Airplane mode"), bits & AIR_ON != 0, !known || bits & AIR_KNOWN != 0, Act::Airplane);
     tile(st, dc, fonts, col(0), row(1), "\u{E708}", t!("Nachtlicht", "Night light"), st.night, true, Act::NightLight);
@@ -619,6 +756,7 @@ unsafe fn draw_footer(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: 
         let label = match page {
             Page::Audio(_) => t!("Weitere Lautstärkeeinstellungen", "More volume settings"),
             Page::Bluetooth => t!("Weitere Bluetooth-Einstellungen", "More Bluetooth settings"),
+            Page::Wifi => t!("Weitere WLAN-Einstellungen", "More Wi-Fi settings"),
             Page::Access => t!("Weitere Einstellungen für Barrierefreiheit", "More accessibility settings"),
             Page::Power => t!("Einstellungen für Akku und Energie", "Power & battery settings"),
         };
@@ -724,6 +862,20 @@ unsafe fn show_page(hwnd: HWND, page: Option<Page>) {
         Some(Page::Power) => (crate::qsys::power_mode(), crate::qsys::battery()),
         _ => (None, None),
     };
+    if page != Some(Page::Wifi) {
+        close_pw(hwnd);
+    }
+    let opening_wifi = page == Some(Page::Wifi) && with(|st| st.page != page).unwrap_or(false);
+    if opening_wifi {
+        with(|st| {
+            st.networks = None;
+            st.ticks = 0;
+            st.join_failed = None;
+        });
+        // Bekannte Liste sofort, Windows sucht dabei neu.
+        crate::wifi::refresh(hwnd, WM_NETWORKS, true);
+    }
+    let wifi_rows = with(|st| st.networks.as_ref().map_or(1, |v| v.len().min(MAX_DEVICES)) + st.pw_for.is_some() as usize).unwrap_or(1);
     let entering_bt = page == Some(Page::Bluetooth) && with(|st| st.page != page).unwrap_or(false);
     if entering_bt {
         with(|st| {
@@ -738,6 +890,7 @@ unsafe fn show_page(hwnd: HWND, page: Option<Page>) {
     let height = match page {
         Some(Page::Audio(_)) => list_height(devices.len()),
         Some(Page::Bluetooth) => list_height(MAX_DEVICES),
+        Some(Page::Wifi) => list_height(wifi_rows),
         Some(Page::Access | Page::Power) => list_height(5),
         None => H,
     };
@@ -780,6 +933,7 @@ pub unsafe fn devices_changed() {
 
 /// Schließen – auf jedem Weg hierüber, damit der Abfrage-Takt mit endet.
 unsafe fn hide(hwnd: HWND) {
+    close_pw(hwnd);
     ShowWindow(hwnd, SW_HIDE);
     KillTimer(hwnd, TIMER_POLL);
     // Mitten im Ziehen geschlossen (Win, Alt+Tab): sonst springt die
@@ -787,6 +941,115 @@ unsafe fn hide(hwnd: HWND) {
     if with(|st| std::mem::replace(&mut st.dragging, false)) == Some(true) {
         ReleaseCapture();
     }
+}
+
+// ------------------------------------------------------------ Kennwortfeld
+
+static HWND_PW: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+static PW_PROC: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Enter/Esc im Kennwortfeld an die Schnelleinstellungen melden.
+unsafe extern "system" fn pw_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let key = wp as u16;
+    match msg {
+        WM_KEYDOWN if key == VK_RETURN => {
+            PostMessageW(GetParent(h), WM_PW_SUBMIT, 0, 0);
+            return 0;
+        }
+        WM_KEYDOWN if key == VK_ESCAPE => {
+            PostMessageW(GetParent(h), WM_PW_CANCEL, 0, 0);
+            return 0;
+        }
+        // Kein Signalton für Enter/Esc.
+        WM_CHAR if wp == 13 || wp == 27 => return 0,
+        _ => {}
+    }
+    let old: WNDPROC = std::mem::transmute(PW_PROC.load(Ordering::Relaxed));
+    CallWindowProcW(old, h, msg, wp, lp)
+}
+
+/// Kennwortfeld anlegen (einmal, unsichtbar) – Kind der Schnelleinstellungen.
+unsafe fn create_pw(parent: HWND, inst: HINSTANCE) {
+    let style = WS_CHILD | ES_PASSWORD as u32 | ES_AUTOHSCROLL as u32;
+    let h = CreateWindowExW(0, w16("EDIT").as_ptr(), null(), style, 0, 0, 0, 0, parent, null_mut(), inst, null());
+    if h.is_null() {
+        return;
+    }
+    // EM_LIMITTEXT: höchstens 64 Zeichen (WPA-Schlüssel).
+    SendMessageW(h, 0x00C5, 64, 0);
+    let old = SetWindowLongPtrW(h, GWLP_WNDPROC, pw_proc as *const () as isize);
+    PW_PROC.store(old, Ordering::Relaxed);
+    HWND_PW.store(h, Ordering::Relaxed);
+}
+
+/// Kennwortzeile für Netz i öffnen: Feld an seinen Platz, Fokus hinein.
+unsafe fn open_pw(hwnd: HWND, i: usize) {
+    let edit = HWND_PW.load(Ordering::Relaxed);
+    let Some((d, font)) = with(|st| {
+        st.pw_for = Some(i);
+        st.pw_error = false;
+        st.join_failed = None;
+        (st.dpi, st.fonts.map(|f| f.0))
+    }) else {
+        return;
+    };
+    // Erst die Höhe (eine Zeile mehr), dann das Feld an die Stelle.
+    show_page(hwnd, Some(Page::Wifi));
+    if edit.is_null() {
+        return;
+    }
+    let mut rc: RECT = zeroed();
+    GetClientRect(hwnd, &mut rc);
+    let (f, _) = pw_rects(d, rc.right, net_row_top(d, i, Some(i)));
+    if let Some(font) = font {
+        SendMessageW(edit, WM_SETFONT, font as usize, 0);
+    }
+    SetWindowTextW(edit, w16("").as_ptr());
+    SetWindowPos(edit, null_mut(), f.left, f.top, f.right - f.left, f.bottom - f.top, SWP_NOZORDER | SWP_SHOWWINDOW);
+    SetFocus(edit);
+}
+
+/// Kennwortzeile schließen und das Feld leeren.
+unsafe fn close_pw(hwnd: HWND) {
+    let open = with(|st| st.pw_for.take().is_some()).unwrap_or(false);
+    let edit = HWND_PW.load(Ordering::Relaxed);
+    if !edit.is_null() && IsWindowVisible(edit) != 0 {
+        SetWindowTextW(edit, w16("").as_ptr());
+        ShowWindow(edit, SW_HIDE);
+        SetFocus(hwnd);
+    }
+    if open && with(|st| st.page == Some(Page::Wifi)) == Some(true) && IsWindowVisible(hwnd) != 0 {
+        show_page(hwnd, Some(Page::Wifi));
+    }
+}
+
+/// „Verbinden“ bzw. Enter: Kennwort prüfen, Profil anlegen, verbinden.
+unsafe fn submit_pw(hwnd: HWND) {
+    let edit = HWND_PW.load(Ordering::Relaxed);
+    let Some(i) = with(|st| st.pw_for).flatten() else { return };
+    if edit.is_null() {
+        return;
+    }
+    let mut buf = [0u16; 80];
+    let n = GetWindowTextW(edit, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+    let mut pw = String::from_utf16_lossy(&buf[..n]);
+    buf.fill(0);
+    if !crate::wifi::password_ok(&pw) {
+        with(|st| st.pw_error = true);
+        InvalidateRect(hwnd, null(), 0);
+        SetFocus(edit);
+        return;
+    }
+    let net = with(|st| st.networks.as_ref().and_then(|v| v.get(i).cloned())).flatten();
+    if let Some(net) = net {
+        crate::wifi::connect_with_password(&net, &pw);
+        with(|st| st.joining = Some((net, 0, true)));
+    }
+    // Kennwort nicht länger als nötig im Speicher halten.
+    pw.clear();
+    pw.shrink_to_fit();
+    close_pw(hwnd);
+    InvalidateRect(hwnd, null(), 0);
 }
 
 unsafe fn set_from_x(x: i32) {
@@ -835,6 +1098,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if changed == Some(true) {
                     InvalidateRect(hwnd, null(), 0);
                 }
+                // Netzseite: Liste alle paar Sekunden auffrischen (nicht beim
+                // Kennwort-Tippen, sonst verrutschen die Zeilen), Verbindungs-
+                // versuch nach einer Weile als gescheitert werten.
+                let (due, failed) = with(|st| {
+                    if st.page != Some(Page::Wifi) {
+                        return (false, None);
+                    }
+                    st.ticks += 1;
+                    let mut failed = None;
+                    if let Some((_, t, _)) = st.joining.as_mut() {
+                        *t += 1;
+                        if *t > JOIN_TICKS {
+                            failed = st.joining.take();
+                        }
+                    }
+                    (st.pw_for.is_none() && st.ticks % NET_EVERY == 0, failed)
+                })
+                .unwrap_or((false, None));
+                if let Some((net, _, new_profile)) = failed {
+                    if new_profile {
+                        crate::wifi::forget(&net);
+                    }
+                    with(|st| st.join_failed = Some(net.ssid.clone()));
+                    InvalidateRect(hwnd, null(), 0);
+                }
+                if due {
+                    crate::wifi::refresh(hwnd, WM_NETWORKS, false);
+                }
                 // Lupe & Co. starten bzw. enden verzögert: Zustand nachziehen.
                 if with(|st| st.page == Some(Page::Access)) == Some(true) {
                     let before = with(|st| st.access);
@@ -845,6 +1136,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             }
             0
+        }
+        WM_NETWORKS => {
+            if let Some(list) = crate::wifi::take() {
+                let on_page = with(|st| {
+                    // Beim Kennwort-Tippen die Zeilen nicht umsortieren.
+                    if st.pw_for.is_some() {
+                        return false;
+                    }
+                    if let Some((n, _, _)) = &st.joining {
+                        if list.iter().any(|x| x.connected && x.ssid == n.ssid) {
+                            st.joining = None;
+                        }
+                    }
+                    st.networks = Some(list);
+                    st.page == Some(Page::Wifi)
+                });
+                if on_page == Some(true) {
+                    // Höhe an die Zahl der Netze anpassen.
+                    show_page(hwnd, Some(Page::Wifi));
+                }
+            }
+            0
+        }
+        WM_PW_SUBMIT => {
+            submit_pw(hwnd);
+            0
+        }
+        WM_PW_CANCEL => {
+            close_pw(hwnd);
+            0
+        }
+        WM_CTLCOLOREDIT => {
+            static BRUSH: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+            let mut b = BRUSH.load(Ordering::Relaxed);
+            if b.is_null() {
+                // Einmal angelegt, lebt so lange wie das Programm.
+                b = CreateSolidBrush(ACTIVE);
+                BRUSH.store(b, Ordering::Relaxed);
+            }
+            SetTextColor(wp as HDC, TEXT);
+            SetBkColor(wp as HDC, ACTIVE);
+            b as LRESULT
         }
         WM_BTLIST => {
             let list = BT_RESULT.lock().ok().and_then(|mut r| r.take());
@@ -862,6 +1195,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // Bluetooth gerade eingeschaltet: Geräteliste der offenen Seite lesen.
             if wp & BT_ON != 0 && was_on == Some(false) && with(|st| st.page == Some(Page::Bluetooth)) == Some(true) {
                 query_bt(1500);
+            }
+            if wp & WIFI_ON != 0 && with(|st| st.page == Some(Page::Wifi) && st.networks.as_ref().is_some_and(|v| v.is_empty())) == Some(true) {
+                crate::wifi::refresh(hwnd, WM_NETWORKS, true);
             }
             crate::sysicons::radios_changed(wp & BT_ON != 0);
             InvalidateRect(hwnd, null(), 0);
@@ -915,6 +1251,45 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(Act::Wifi) => toggle_radio(RadioKind::WiFi),
                 Some(Act::Bluetooth) => toggle_radio(RadioKind::Bluetooth),
                 Some(Act::BtPage) => show_page(hwnd, Some(Page::Bluetooth)),
+                Some(Act::WifiList) => {
+                    // Ausgeschaltet: erst einschalten, die Liste folgt.
+                    if with(|st| st.radios.is_some_and(|b| b & WIFI_PRESENT != 0 && b & WIFI_ON == 0)) == Some(true) {
+                        toggle_radio(RadioKind::WiFi);
+                    }
+                    show_page(hwnd, Some(Page::Wifi));
+                }
+                Some(Act::Network(i)) => {
+                    let pick = with(|st| st.networks.as_ref().and_then(|v| v.get(i).cloned())).flatten();
+                    let open_for = with(|st| st.pw_for).flatten();
+                    if let Some(n) = pick {
+                        match crate::wifi::connect(&n) {
+                            crate::wifi::Join::Started => {
+                                close_pw(hwnd);
+                                with(|st| {
+                                    st.joining = Some((n, 0, false));
+                                    st.join_failed = None;
+                                });
+                            }
+                            // Nochmal auf dieselbe Zeile: Kennwortzeile zu.
+                            crate::wifi::Join::NeedsPassword if open_for == Some(i) => close_pw(hwnd),
+                            crate::wifi::Join::NeedsPassword => {
+                                close_pw(hwnd);
+                                open_pw(hwnd, i);
+                            }
+                            crate::wifi::Join::Unsupported => {
+                                hide(hwnd);
+                                shell_open("ms-settings:network-wifi", "", SW_SHOWNORMAL);
+                            }
+                        }
+                    }
+                }
+                Some(Act::Disconnect(i)) => {
+                    if let Some(n) = with(|st| st.networks.as_ref().and_then(|v| v.get(i).cloned())).flatten() {
+                        crate::wifi::disconnect(&n);
+                        with(|st| st.joining = None);
+                    }
+                }
+                Some(Act::PwSubmit) => submit_pw(hwnd),
                 Some(Act::Airplane) => {
                     let on = with(|st| st.radios.unwrap_or(0) & AIR_ON != 0).unwrap_or(false);
                     worker(move || {
@@ -1045,6 +1420,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Some(Act::MoreSound) => {
                     let uri = match with(|st| st.page).flatten() {
                         Some(Page::Bluetooth) => "ms-settings:bluetooth",
+                        Some(Page::Wifi) => "ms-settings:network-wifi",
                         Some(Page::Access) => "ms-settings:easeofaccess",
                         Some(Page::Power) => "ms-settings:batterysaver",
                         _ => "ms-settings:sound",
@@ -1062,7 +1438,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let (x, y) = xy(lp);
             let act = with(|st| st.hits.iter().rev().find(|(r, _)| inside(r, x, y)).map(|(_, a)| *a)).flatten();
             let uri = match act {
-                Some(Act::Wifi) => "ms-settings:network-wifi",
+                Some(Act::Wifi | Act::WifiList | Act::Network(_) | Act::Disconnect(_) | Act::PwSubmit) => "ms-settings:network-wifi",
                 Some(Act::Bluetooth | Act::BtPage | Act::BtDevice(_) | Act::SharedAudio) => "ms-settings:bluetooth",
                 Some(Act::Airplane) => "ms-settings:network-airplanemode",
                 Some(Act::NightLight) => "ms-settings:nightlight",
@@ -1110,7 +1486,8 @@ pub unsafe fn create(inst: HINSTANCE) {
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
         class.as_ptr(),
         w16(t!("Schnelleinstellungen", "Quick settings")).as_ptr(),
-        WS_POPUP,
+        // CLIPCHILDREN: das Neuzeichnen übermalt das Kennwortfeld nicht.
+        WS_POPUP | WS_CLIPCHILDREN,
         0,
         0,
         0,
@@ -1141,6 +1518,12 @@ pub unsafe fn create(inst: HINSTANCE) {
             access: [false; 4],
             bt: None,
             bt_busy: None,
+            networks: None,
+            joining: None,
+            join_failed: None,
+            pw_for: None,
+            pw_error: false,
+            ticks: 0,
             power: None,
             battery: None,
             devices: Vec::new(),
@@ -1154,6 +1537,7 @@ pub unsafe fn create(inst: HINSTANCE) {
             hits: Vec::new(),
         })
     });
+    create_pw(hwnd, inst);
     HWND_QUICK.store(hwnd, Ordering::Relaxed);
 }
 
