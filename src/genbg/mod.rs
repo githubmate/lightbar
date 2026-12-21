@@ -5,7 +5,8 @@
 //! Aufbau:
 //! - `seed`      – Seed-Generator, Zufallszahlen, Rauschen (ohne Tabellen)
 //! - `palette`   – Farbpaletten
-//! - `patterns`  – Musterbibliothek (35 Muster in 5 Kategorien)
+//! - `patterns`  – Musterbibliothek (82 Muster in 20 Kategorien)
+//! - `motifs`    – gemeinsame Motiv-Bausteine der Kategorien ab "Katholisch"
 //! - `generator` – wählt Muster/Palette (`Spec`) und setzt die Szene zusammen
 //! - `scene`     – kompakte Display-Liste, lebt nur während eines Zeichnens
 //! - `render`    – GDI-Backend, bandweise mit kleinem Puffer
@@ -352,9 +353,42 @@ unsafe extern "system" fn anim_proc(_: HWND, _: u32, _: usize, _: u32) {
 
 // Weit über den übrigen Nummern des Leistenmenüs (Arbeitsbereiche ab 200).
 const ID: usize = 900;
-const ID_CATEGORY: usize = 910; // 910 = alle, 911–915
+const ID_CATEGORY: usize = 910; // 910 = alle, 911–915: die ersten fünf Kategorien
 const ID_PALETTE: usize = 920; // 920 = zufällig, 921–930
 const ID_COMPLEXITY: usize = 940; // 940–942
+const ID_CATEGORY_MORE: usize = 943; // 943–957: Kategorien 6–20 (950er gehören bis 959 uns)
+
+/// Menünummer der Kategorie `i` (Index in `Category::ALL`).
+fn category_id(i: usize) -> usize {
+    if i < 5 {
+        ID_CATEGORY + 1 + i
+    } else {
+        ID_CATEGORY_MORE + i - 5
+    }
+}
+
+/// Kategorie zu einer Menünummer (`Some(None)` = alle).
+fn category_of(id: usize) -> Option<Option<Category>> {
+    match id {
+        ID_CATEGORY => Some(None),
+        n if (ID_CATEGORY + 1..ID_CATEGORY + 6).contains(&n) => Some(Some(Category::ALL[n - ID_CATEGORY - 1])),
+        n if (ID_CATEGORY_MORE..ID_CATEGORY_MORE + Category::ALL.len() - 5).contains(&n) => Some(Some(Category::ALL[n - ID_CATEGORY_MORE + 5])),
+        _ => None,
+    }
+}
+
+/// Gruppen der Motivkategorien im Menü (Untermenüs, damit die Liste kurz bleibt).
+fn category_groups() -> [(&'static str, &'static str, &'static [Category]); 5] {
+    use Category::*;
+    // Zweiter Text: mit Punkt, wenn die gewählte Kategorie in der Gruppe liegt.
+    [
+        (t!("Spirituell & religiös", "Spiritual & religious"), t!("Spirituell & religiös  •", "Spiritual & religious  •"), &[Catholic, Christian, Islamic, Buddhist]),
+        (t!("Kultur & Erbe", "Cultural & heritage"), t!("Kultur & Erbe  •", "Cultural & heritage  •"), &[Indonesian, Japanese, Chinese]),
+        (t!("Natur & Umwelt", "Nature & environment"), t!("Natur & Umwelt  •", "Nature & environment  •"), &[Botanical, Oceanic, Topographic, Celestial]),
+        (t!("Kunst & Design", "Art & design movements"), t!("Kunst & Design  •", "Art & design movements  •"), &[ArtDeco, Bauhaus]),
+        (t!("Architektur & Struktur", "Architectural & structural"), t!("Architektur & Struktur  •", "Architectural & structural  •"), &[Architectural, Tessellation]),
+    ]
+}
 
 fn category_label(c: Category) -> &'static str {
     match c {
@@ -363,6 +397,21 @@ fn category_label(c: Category) -> &'static str {
         Category::Digital => t!("Moderne Digitalkunst", "Modern digital art"),
         Category::Minimal => t!("Minimalistisch & elegant", "Minimalist & elegant"),
         Category::Experimental => t!("Experimentell", "Experimental"),
+        Category::Catholic => t!("Katholisch", "Catholic"),
+        Category::Christian => t!("Christlich", "Christian"),
+        Category::Islamic => t!("Islamisch", "Islamic"),
+        Category::Buddhist => t!("Buddhistisch & Zen", "Buddhist & Zen"),
+        Category::Indonesian => t!("Indonesisches Erbe", "Indonesian heritage"),
+        Category::Japanese => t!("Japanisch", "Japanese"),
+        Category::Chinese => t!("Chinesisch", "Chinese"),
+        Category::Botanical => t!("Botanisch", "Botanical"),
+        Category::Oceanic => t!("Ozean", "Oceanic"),
+        Category::Topographic => t!("Topografisch", "Topographic"),
+        Category::Celestial => t!("Himmel & Sterne", "Celestial"),
+        Category::ArtDeco => t!("Art déco", "Art Deco"),
+        Category::Bauhaus => t!("Bauhaus", "Bauhaus"),
+        Category::Architectural => t!("Architektonisch", "Architectural"),
+        Category::Tessellation => t!("Parkettierung", "Tessellation"),
     }
 }
 
@@ -391,7 +440,16 @@ pub fn menu(s: &Settings) -> Item<'static> {
     v.push(Item::Check(ID + 4, t!("Aktuellen Hintergrund sperren", "Lock current background"), locked));
     v.push(Item::Sep);
     let mut cats = vec![Item::Check(ID_CATEGORY, t!("Alle", "All"), s.bg_category.is_none()), Item::Sep];
-    cats.extend(Category::ALL.iter().enumerate().map(|(i, &c)| Item::Check(ID_CATEGORY + 1 + i, category_label(c), s.bg_category == Some(c))));
+    let check = |c: Category| {
+        let i = Category::ALL.iter().position(|&x| x == c).unwrap_or(0);
+        Item::Check(category_id(i), category_label(c), s.bg_category == Some(c))
+    };
+    cats.extend(Category::ALL[..5].iter().map(|&c| check(c)));
+    cats.push(Item::Sep);
+    for (label, marked, group) in category_groups() {
+        let label = if group.iter().any(|&c| s.bg_category == Some(c)) { marked } else { label };
+        cats.push(Item::Sub(label, group.iter().map(|&c| check(c)).collect()));
+    }
     v.push(Item::Sub(t!("Musterkategorie", "Pattern category"), cats));
     let mut pals = vec![Item::Check(ID_PALETTE, t!("Je Bild zufällig", "Random per background"), s.bg_palette.is_none()), Item::Sep];
     pals.extend(PaletteId::ALL.iter().enumerate().map(|(i, &p)| Item::Check(ID_PALETTE + 1 + i, palette_label(p), s.bg_palette == Some(p))));
@@ -417,8 +475,8 @@ pub unsafe fn command(id: usize) -> bool {
         n if n == ID + 5 => update(|s| s.bg_animate = !s.bg_animate),
         n if n == ID + 6 => update(|s| s.bg_low_memory = !s.bg_low_memory),
         n if n == ID + 7 => update(|s| s.bg_reduced_motion = !s.bg_reduced_motion),
-        n if (ID_CATEGORY..=ID_CATEGORY + Category::ALL.len()).contains(&n) => {
-            let c = if n == ID_CATEGORY { None } else { Some(Category::ALL[n - ID_CATEGORY - 1]) };
+        n if category_of(n).is_some() => {
+            let c = category_of(n).flatten();
             update(|s| s.bg_category = c);
             // Andere Kategorie: gleich ein Bild daraus zeigen (außer gesperrt).
             regenerate();

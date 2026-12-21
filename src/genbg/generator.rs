@@ -76,7 +76,8 @@ impl Complexity {
 /// wechselt gegenüber `last_palette`, wenn keine feste gewählt ist.
 pub fn next(seed: u64, category: Option<Category>, palette: Option<PaletteId>, recent: &[String], last_palette: Option<PaletteId>) -> Spec {
     let mut r = Rng::new(seed);
-    let pool: Vec<usize> = (0..patterns::ALL.len()).filter(|&i| category.is_none_or(|c| patterns::ALL[i].cat == c)).collect();
+    // "Alle": ohne religiöse Motive – die kommen nur, wenn ihre Kategorie gewählt ist.
+    let pool: Vec<usize> = (0..patterns::ALL.len()).filter(|&i| category.map_or(!patterns::ALL[i].cat.spiritual(), |c| patterns::ALL[i].cat == c)).collect();
     let fresh: Vec<usize> = pool.iter().copied().filter(|&i| !recent.iter().any(|k| k == patterns::ALL[i].key)).collect();
     let from = if fresh.is_empty() { &pool } else { &fresh };
     let pattern = *r.pick(from);
@@ -165,6 +166,18 @@ mod tests {
         let s = next(9, Some(Category::Organic), Some(PaletteId::Emerald), &recent, None);
         assert_eq!(patterns::ALL[s.pattern].cat, Category::Organic);
         assert_eq!(s.palette, PaletteId::Emerald);
+    }
+
+    #[test]
+    fn all_skips_spiritual_but_each_category_works() {
+        for seed in 0..300 {
+            let s = next(seed, None, None, &[], None);
+            assert!(!patterns::ALL[s.pattern].cat.spiritual(), "{}", s.key());
+        }
+        for cat in Category::ALL {
+            let s = next(7, Some(cat), None, &[], None);
+            assert_eq!(patterns::ALL[s.pattern].cat, cat);
+        }
     }
 
     /// Jedes Muster mit jeder Komplexität auf typischen Auflösungen: endet,
