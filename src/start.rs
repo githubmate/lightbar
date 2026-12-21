@@ -45,6 +45,12 @@ const CATALOG_MAX_AGE: Duration = Duration::from_secs(30);
 const AVATAR_MAX_AGE: Duration = Duration::from_secs(600);
 /// So lange bleibt ein Chat nach dem Ausblenden erhalten.
 const CHAT_KEEP: Duration = Duration::from_secs(10 * 60);
+/// Gibt den App-Katalog frei, wenn das Startmenü so lange zu ist.
+const TIMER_RELEASE: usize = 7;
+/// Katalog (ein Shell-Element je App) und App-Icons halten die Shell-Objekte
+/// von Windows wach; nach dieser Zeit geschlossen werden sie freigegeben und
+/// beim nächsten Öffnen neu gelesen.
+const CATALOG_IDLE_MS: u32 = 60_000;
 
 /// Ergebnis der letzten Index-Suche: (Generation, Anfrage, Treffer).
 static FILE_RESULTS: std::sync::Mutex<Option<(u64, String, Vec<(String, String)>)>> = std::sync::Mutex::new(None);
@@ -222,6 +228,10 @@ struct State {
     loaded_at: Instant,
     /// Hintergrundprüfung des Katalogs läuft.
     checking: bool,
+    /// App-Katalog ist geladen (erst beim Öffnen, nach Leerlauf wieder frei).
+    catalog: bool,
+    /// pins.txt wurde gelesen (die Standardbelegung braucht den Katalog).
+    pins_loaded: bool,
 }
 
 impl State {
@@ -266,6 +276,8 @@ impl State {
             last_list: 0,
             loaded_at: Instant::now(),
             checking: false,
+            catalog: false,
+            pins_loaded: false,
         }
     }
 }
@@ -621,11 +633,12 @@ pub fn app_id_for_exe(exe: &str) -> Option<String> {
     let want = crate::bar::normalize_exe(exe);
     with(|st| {
         if st.exe_ids.is_none() {
-            let map = st
-                .apps
-                .iter()
-                .filter_map(|a| unsafe { apps::target_path(a) }.map(|t| (crate::bar::normalize_exe(&t), a.id.clone())))
-                .collect();
+            let to_map = |apps: &[App]| -> HashMap<String, String> {
+                apps.iter().filter_map(|a| unsafe { apps::target_path(a) }.map(|t| (crate::bar::normalize_exe(&t), a.id.clone()))).collect()
+            };
+            // Startmenü nicht geladen: Katalog nur für die Zuordnung lesen und
+            // gleich wieder freigeben – die Zuordnung (nur Text) bleibt.
+            let map = if st.catalog { to_map(&st.apps) } else { to_map(&apps::enumerate()) };
             st.exe_ids = Some(map);
         }
         st.exe_ids.as_ref()?.get(&want).cloned()
@@ -1194,12 +1207,48 @@ pub unsafe fn toggle(_search: bool) {
     }
 }
 
+/// App-Katalog laden, falls er (noch oder nach Leerlauf) nicht da ist.
+unsafe fn ensure_catalog(st: &mut State) {
+    if st.catalog {
+        return;
+    }
+    st.apps = apps::enumerate();
+    st.catalog = true;
+    st.loaded_at = Instant::now();
+    if !st.pins_loaded {
+        st.pins = load_pins(&st.apps);
+        st.pins_loaded = true;
+    }
+    rebuild(st);
+}
+
+/// Katalog und App-Icons freigeben, solange das Startmenü zu ist. Angeheftete
+/// Apps, Startzähler und die exe-Zuordnung (nur Text) bleiben.
+unsafe fn release_catalog(st: &mut State) {
+    if !st.catalog {
+        return;
+    }
+    let exe_ids = st.exe_ids.take();
+    st.apps = Vec::new();
+    st.all_rows = Vec::new();
+    st.results = Vec::new();
+    st.pin_idx = Vec::new();
+    st.app_keys = Vec::new();
+    st.hits = Vec::new();
+    st.nodes = Vec::new();
+    purge_icons(st, true);
+    st.exe_ids = exe_ids;
+    st.catalog = false;
+}
+
 unsafe fn show() {
     let h = hwnd();
+    KillTimer(h, TIMER_RELEASE);
     let bar = crate::bar::anchor();
     let dpi = GetDpiForWindow(bar);
     let recent = load_recent();
     with(|st| {
+        ensure_catalog(st);
         if st.dpi != dpi || st.fonts.is_none() {
             if let Some(f) = st.fonts.take() {
                 f.delete();
@@ -1278,14 +1327,20 @@ fn catalog_sig<'a>(items: impl Iterator<Item = (&'a str, &'a str)>) -> u64 {
 /// wird (im UI-Thread) neu geladen. `false`, wenn schon eine Prüfung läuft.
 unsafe fn check_catalog(hwnd: HWND) -> bool {
     let Some(sig) = with(|st| {
+        if !st.catalog {
+            // Nichts zu vergleichen; nur die exe-Zuordnung neu bauen lassen.
+            st.exe_ids = None;
+            return Some(None);
+        }
         if std::mem::replace(&mut st.checking, true) {
             return None;
         }
-        Some(catalog_sig(st.apps.iter().map(|a| (a.name.as_str(), a.id.as_str()))))
+        Some(Some(catalog_sig(st.apps.iter().map(|a| (a.name.as_str(), a.id.as_str())))))
     })
     .flatten() else {
         return false;
     };
+    let Some(sig) = sig else { return true };
     let target = hwnd as isize;
     std::thread::spawn(move || unsafe {
         let _com = crate::util::ComGuard::sta();
@@ -1298,6 +1353,11 @@ unsafe fn check_catalog(hwnd: HWND) -> bool {
 
 /// App-Katalog neu laden und alles, was per Index darauf zeigt, nachziehen.
 unsafe fn reload(hwnd: HWND) {
+    // Nicht geladen: beim nächsten Öffnen wird ohnehin frisch gelesen.
+    if !with(|st| st.catalog).unwrap_or(false) {
+        with(|st| st.exe_ids = None);
+        return;
+    }
     let apps = apps::enumerate();
     with(|st| {
         st.loaded_at = Instant::now();
@@ -1345,6 +1405,7 @@ unsafe fn hide() {
         // Datei-Icons (Suche, Empfohlen) freigeben – sonst wüchse der Cache mit
         // jeder je angezeigten Datei. App-Icons bleiben (begrenzt, oft gebraucht).
         with(|st| purge_icons(st, false));
+        SetTimer(h, TIMER_RELEASE, CATALOG_IDLE_MS, None);
         // Kein Neuladen des Katalogs mehr nach jedem Schließen (apps::enumerate
         // im UI-Thread fror die Oberfläche ein): Beim Öffnen und nach
         // Änderungen der Startmenü-Ordner prüft eine Prüfsumme im Hintergrund.
@@ -2440,6 +2501,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             start_file_search(hwnd);
             0
         }
+        WM_TIMER if wp == TIMER_RELEASE => {
+            KillTimer(hwnd, TIMER_RELEASE);
+            if IsWindowVisible(hwnd) == 0 {
+                with(|st| release_catalog(st));
+                // Nicht mehr genutzte COM-DLLs der Shell entladen lassen.
+                windows::Win32::System::Com::CoFreeUnusedLibrariesEx(0, 0);
+            }
+            0
+        }
         WM_TIMER if wp == TIMER_COPIED => {
             KillTimer(hwnd, TIMER_COPIED);
             InvalidateRect(hwnd, null(), 0);
@@ -2683,10 +2753,8 @@ pub unsafe fn create(inst: HINSTANCE) {
     DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round_pref as *const _ as _, 4);
     DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
 
-    let apps = apps::enumerate();
-    let pins = load_pins(&apps);
-    let mut st = State::new(apps, pins, load_launches());
-    rebuild(&mut st);
+    // Der App-Katalog wird erst beim Öffnen gelesen (ensure_catalog).
+    let st = State::new(Vec::new(), Vec::new(), load_launches());
     STATE.with(|s| *s.borrow_mut() = Some(st));
     HWND_START.store(hwnd, Ordering::Relaxed);
     watch_start_folders(hwnd);
