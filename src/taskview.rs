@@ -362,11 +362,23 @@ unsafe fn show_osd(text: String, bottom: bool) {
         return;
     }
     let (work, dpi) = monitor_work();
-    with(|s| {
+    // Breite nach dem Text (längere Hinweise wie „Ausschnitt gespeichert …“
+    // wurden sonst an beiden Seiten abgeschnitten), höchstens Arbeitsbereich.
+    let tw = with(|s| {
         ensure_fonts(s, dpi);
         s.osd_text = text;
-    });
-    let (w, h) = (px(dpi, OSD_W), px(dpi, OSD_H));
+        let dc = GetDC(o);
+        if dc.is_null() {
+            return 0;
+        }
+        let tw = text_width(dc, &s.osd_text, s.big);
+        ReleaseDC(o, dc);
+        tw
+    })
+    .unwrap_or(0);
+    let max_w = (work.right - work.left - px(dpi, 16)).max(px(dpi, OSD_W));
+    let w = osd_width(px(dpi, OSD_W), tw, px(dpi, 32), max_w);
+    let h = px(dpi, OSD_H);
     let x = work.left + (work.right - work.left - w) / 2;
     let y = if bottom { work.bottom - h - px(dpi, 24) } else { work.top + (work.bottom - work.top - h) / 2 };
     SetWindowPos(o, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -650,6 +662,11 @@ unsafe extern "system" fn osd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
     }
 }
 
+/// Breite des Hinweises: mindestens `min`, sonst Text plus Rand, höchstens `max`.
+fn osd_width(min: i32, text: i32, pad: i32, max: i32) -> i32 {
+    (text + pad).clamp(min, max.max(min))
+}
+
 /// Nur im Shell-Modus angelegt (sonst bedient Explorer Win+Tab).
 pub unsafe fn create(inst: HINSTANCE) {
     let class = w16("LightbarTaskView");
@@ -689,6 +706,14 @@ pub unsafe fn create(inst: HINSTANCE) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn osd_grows_with_text_within_limits() {
+        assert_eq!(super::osd_width(240, 100, 32, 1000), 240);
+        assert_eq!(super::osd_width(240, 400, 32, 1000), 432);
+        assert_eq!(super::osd_width(240, 2000, 32, 1000), 1000);
+        assert_eq!(super::osd_width(240, 2000, 32, 100), 240);
+    }
+
     use super::*;
 
     #[test]

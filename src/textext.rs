@@ -42,6 +42,9 @@ const FALLBACK_MAX_DIM: u32 = 2600;
 /// weitere Tastendrücke (höchstens ein Puffer gleichzeitig).
 static BUSY: AtomicBool = AtomicBool::new(false);
 static CLASS_DONE: AtomicBool = AtomicBool::new(false);
+/// Ordner des letzten gespeicherten Snips, für den Hinweis (relativ zum
+/// Benutzerprofil, z. B. „OneDrive\Pictures\Screenshots“ bei umgeleiteten Bildern).
+static SNIP_FOLDER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Eingefrorenes Bildschirmfoto: Speicher-DC mit ausgewählter Bitmap.
 /// Drop stellt die Auswahl wieder her und gibt beide frei.
@@ -300,12 +303,16 @@ unsafe fn finish_snip(hwnd: HWND) {
     };
     close(hwnd, true);
     let copied = set_clipboard_dib(&buf, w, h);
+    let chosen = crate::settings::get().snip_folder;
     let spawned = std::thread::Builder::new().name("snip".into()).stack_size(256 * 1024).spawn(move || {
         let _com = util::ComGuard::mta();
-        let saved = match screenshot_path() {
+        let saved = match screenshot_path(&chosen) {
             Some(path) => match save_png(&path, &buf, w, h) {
                 Ok(()) => {
-                    util::log(&format!("Snip: {}x{} gespeichert", w, h));
+                    util::log(&format!("Snip: {}x{} gespeichert: {}", w, h, path.display()));
+                    if let (Some(dir), Ok(mut f)) = (path.parent(), SNIP_FOLDER.lock()) {
+                        *f = display_folder(dir, std::env::var_os("USERPROFILE").as_deref().map(std::path::Path::new));
+                    }
                     true
                 }
                 Err(e) => {
@@ -387,6 +394,11 @@ unsafe fn set_clipboard_dib(buf: &[u8], w: i32, h: i32) -> bool {
     ok
 }
 
+/// Ordner für den Hinweis: relativ zum Benutzerprofil, sonst voll.
+fn display_folder(dir: &std::path::Path, profile: Option<&std::path::Path>) -> String {
+    profile.and_then(|p| dir.strip_prefix(p).ok()).filter(|r| !r.as_os_str().is_empty()).unwrap_or(dir).display().to_string()
+}
+
 /// Dateiname wie bei Windows: „Screenshot 2026-12-19 135401.png“.
 fn screenshot_name(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16, n: u32) -> String {
     let base = format!("Screenshot {y:04}-{mo:02}-{d:02} {h:02}{mi:02}{s:02}");
@@ -397,8 +409,10 @@ fn screenshot_name(y: u16, mo: u16, d: u16, h: u16, mi: u16, s: u16, n: u32) -> 
     }
 }
 
-/// Neuer Pfad in „Bilder\Bildschirmfotos“ (bekannter Ordner, wird bei Bedarf angelegt).
-unsafe fn screenshot_path() -> Option<std::path::PathBuf> {
+/// Neuer Pfad im gewählten Ordner (`chosen`, aus den Einstellungen) oder,
+/// wenn keiner gewählt ist oder er sich nicht anlegen lässt, in
+/// „Bilder\Bildschirmfotos“ (bekannter Ordner, wird bei Bedarf angelegt).
+unsafe fn screenshot_path(chosen: &str) -> Option<std::path::PathBuf> {
     use windows::Win32::UI::Shell::{FOLDERID_Pictures, FOLDERID_Screenshots, SHGetKnownFolderPath, KF_FLAG_CREATE};
     let folder = |id| -> Option<std::path::PathBuf> {
         let p = SHGetKnownFolderPath(id, KF_FLAG_CREATE, None).ok()?;
@@ -406,12 +420,69 @@ unsafe fn screenshot_path() -> Option<std::path::PathBuf> {
         windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
         s.map(std::path::PathBuf::from)
     };
-    let dir = folder(&FOLDERID_Screenshots).or_else(|| folder(&FOLDERID_Pictures))?;
+    let custom = (!chosen.is_empty()).then(|| std::path::PathBuf::from(chosen)).filter(|d| {
+        let ok = std::fs::create_dir_all(d).is_ok() && d.is_dir();
+        if !ok {
+            util::log(&format!("Snip: gewählter Ordner nicht nutzbar, nehme Bildschirmfotos: {}", d.display()));
+        }
+        ok
+    });
+    let dir = custom.or_else(|| folder(&FOLDERID_Screenshots)).or_else(|| folder(&FOLDERID_Pictures))?;
     let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = zeroed();
     windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
     (1..100u32)
         .map(|n| dir.join(screenshot_name(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, n)))
         .find(|p| !p.exists())
+}
+
+/// Ordner, in dem Snips jetzt landen (für das Menü; ohne ihn anzulegen).
+pub fn snip_folder_label() -> String {
+    let chosen = crate::settings::get().snip_folder;
+    let profile = std::env::var_os("USERPROFILE");
+    let profile = profile.as_deref().map(std::path::Path::new);
+    if !chosen.is_empty() {
+        return display_folder(std::path::Path::new(&chosen), profile);
+    }
+    unsafe {
+        use windows::Win32::UI::Shell::{FOLDERID_Screenshots, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KNOWN_FOLDER_FLAG(0), None) else {
+            return t!("Bilder\\Bildschirmfotos", "Pictures\\Screenshots").to_string();
+        };
+        let s = p.to_string().unwrap_or_default();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        display_folder(std::path::Path::new(&s), profile)
+    }
+}
+
+/// Bar-Menü „Snips → Speicherordner wählen …“: Ordnerauswahl von Windows
+/// (läuft in Lightbar selbst, braucht kein Explorer). Abbrechen ändert nichts.
+pub unsafe fn choose_snip_folder(owner: HWND) {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::*;
+    let _com = util::ComGuard::sta();
+    let res = (|| -> windows::core::Result<Option<String>> {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        dlg.SetOptions(dlg.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)?;
+        let title = w16(t!("Ordner für Snips wählen", "Choose a folder for snips"));
+        dlg.SetTitle(windows::core::PCWSTR(title.as_ptr()))?;
+        // Abbrechen kommt als Fehler (ERROR_CANCELLED) zurück.
+        if dlg.Show(windows::Win32::Foundation::HWND(owner as _)).is_err() {
+            return Ok(None);
+        }
+        let item = dlg.GetResult()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        Ok(s)
+    })();
+    match res {
+        Ok(Some(dir)) => {
+            util::log(&format!("Snip: Speicherordner gewählt: {dir}"));
+            crate::settings::update(|s| s.snip_folder = dir);
+        }
+        Ok(None) => {}
+        Err(e) => util::log(&format!("Snip: Ordnerauswahl fehlgeschlagen (0x{:08X})", e.code().0)),
+    }
 }
 
 /// BGRA-Puffer als PNG (Windows Imaging Component, Teil von Windows).
@@ -468,7 +539,10 @@ pub unsafe fn done(code: usize, chars: isize) {
     let text = match code {
         DONE_COPIED => tf!("Text kopiert ({} Zeichen)", "Text copied ({} characters)", chars),
         DONE_EMPTY => t!("Kein Text erkannt", "No text found").to_string(),
-        DONE_SNIP_SAVED => t!("Ausschnitt kopiert und unter Bilder\\Bildschirmfotos gespeichert", "Snip copied and saved to Pictures\\Screenshots").to_string(),
+        DONE_SNIP_SAVED => {
+            let folder = SNIP_FOLDER.lock().map(|f| f.clone()).unwrap_or_default();
+            tf!("Ausschnitt kopiert, gespeichert in {}", "Snip copied, saved in {}", folder)
+        }
         DONE_SNIP_COPIED => t!("Ausschnitt kopiert (nicht gespeichert)", "Snip copied (not saved)").to_string(),
         DONE_SNIP_FAILED => t!("Ausschnitt fehlgeschlagen", "Snip failed").to_string(),
         _ => t!("Texterkennung nicht verfügbar", "Text recognition unavailable").to_string(),
@@ -605,6 +679,15 @@ mod tests {
         assert_eq!(&d[hs..hs + 4], &[255, 0, 0, 255]); // erst die untere Zeile
         assert_eq!(&d[hs + 4..], &[0, 0, 255, 255]);
         assert_eq!(i32::from_le_bytes(d[8..12].try_into().unwrap()), 2);
+    }
+
+    #[test]
+    fn folder_is_shown_relative_to_profile() {
+        use std::path::Path;
+        let p = Some(Path::new(r"C:\Users\a"));
+        assert_eq!(display_folder(Path::new(r"C:\Users\a\OneDrive\Pictures\Screenshots"), p), r"OneDrive\Pictures\Screenshots");
+        assert_eq!(display_folder(Path::new(r"D:\Shots"), p), r"D:\Shots");
+        assert_eq!(display_folder(Path::new(r"D:\Shots"), None), r"D:\Shots");
     }
 
     #[test]

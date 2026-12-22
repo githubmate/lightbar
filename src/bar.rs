@@ -1819,6 +1819,16 @@ const MONITOR_IDS: usize = 50;
 /// Menü-IDs der gespeicherten Arbeitsbereiche (höchstens 20).
 const WORKSPACE_IDS: usize = 200;
 
+/// Untermenü „Snips“ (nur Shell-Modus): wohin Win+Shift+S speichert.
+fn snip_items<'a>(s: &crate::settings::Settings, label: &'a str) -> Vec<Item<'a>> {
+    vec![
+        Item::Label(label),
+        Item::Sep,
+        Item::Cmd(35, t!("Speicherordner wählen …", "Choose save folder…")),
+        Item::Check(36, t!("Windows-Ordner Bildschirmfotos", "Windows Screenshots folder"), s.snip_folder.is_empty()),
+    ]
+}
+
 fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
     let mut v: Vec<Item> = names.iter().enumerate().map(|(i, n)| Item::Cmd(WORKSPACE_IDS + i, n.as_str())).collect();
     if !v.is_empty() {
@@ -1848,6 +1858,7 @@ unsafe fn bar_menu(hwnd: HWND) {
     let secondary = hwnd != self::hwnd();
     let awake_end = crate::awake::end_label();
     let last = if secondary { Item::Cmd(20, t!("Auf diesem Bildschirm ausblenden", "Hide on this display")) } else { Item::Cmd(3, t!("Lightbar beenden", "Quit Lightbar")) };
+    let snip_label = if crate::shellmode::active() { tf!("Gespeichert in: {}", "Saved in: {}", crate::textext::snip_folder_label()).replace('&', "&&") } else { String::new() };
     let mut items = vec![
         Item::Cmd(1, t!("Task-Manager", "Task Manager")),
         Item::Cmd(2, t!("Taskleisteneinstellungen", "Taskbar settings")),
@@ -1905,6 +1916,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {
             items.insert(i + 1, Item::Cmd(34, t!("Willkommenstext anpassen …", "Customize welcome text…")));
             items.insert(i + 2, crate::genbg::menu(&s));
+            items.insert(i + 3, Item::Sub(t!("Snips (Win+Umschalt+S)", "Snips (Win+Shift+S)"), snip_items(&s, &snip_label)));
         }
     }
     let id = menus::popup(hwnd, &items);
@@ -1953,6 +1965,8 @@ unsafe fn bar_menu(hwnd: HWND) {
         30 => crate::shortcuts::edit(),
         33 => crate::settings::update(|s| s.battery_percent = !s.battery_percent),
         34 => crate::welcome::edit(),
+        35 => crate::textext::choose_snip_folder(hwnd),
+        36 => crate::settings::update(|s| s.snip_folder.clear()),
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
