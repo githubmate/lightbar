@@ -66,6 +66,16 @@ unsafe fn saved(h: HWND) -> Option<isize> {
     (v != 0).then_some(v)
 }
 
+/// Von uns auf den ganzen Bildschirm gesetzt (Kürzel)?
+pub unsafe fn fills_monitor(h: HWND) -> bool {
+    saved(h).is_some_and(|s| s & WHOLE_MONITOR != 0)
+}
+
+/// Von uns rahmenlos in den Arbeitsbereich gesetzt (Vollbildmodus)?
+pub unsafe fn fills_work_area(h: HWND) -> bool {
+    saved(h).is_some_and(|s| s & WHOLE_MONITOR == 0)
+}
+
 fn pack(a: i32, b: i32) -> isize {
     ((a as u32 as u64) | ((b as u32 as u64) << 32)) as isize
 }
