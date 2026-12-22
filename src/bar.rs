@@ -97,6 +97,9 @@ const TIMER_AUDIO: usize = 15;
 /// Nach dem Standby: Fensterpositionen prüfen (siehe `workspace`).
 const TIMER_WAKE_1: usize = 16;
 const TIMER_WAKE_2: usize = 17;
+/// Maus am Bildschirmrand über einer Vollbild-App (nur mit automatischem
+/// Ausblenden, nur solange die Leiste dafür versteckt ist; siehe `peek_tick`).
+const TIMER_PEEK: usize = 18;
 const AUDIO_DEBOUNCE_MS: u32 = 300;
 
 
@@ -3311,6 +3314,11 @@ unsafe fn foreground_fullscreen(bar: HWND) -> bool {
     if crate::taskband::marked_fullscreen(fg) || crate::taskband::marked_fullscreen(GetAncestor(fg, GA_ROOTOWNER)) {
         return true;
     }
+    // Vollbildmodus (Leistenmenü): Das Fenster füllt nur den Arbeitsbereich. Mit
+    // automatischem Ausblenden ist der so groß wie der Monitor – kein Vollbild.
+    if crate::winstyle::fills_work_area(fg) {
+        return false;
+    }
     let mut class = [0u16; 32];
     let n = GetClassNameW(fg, class.as_mut_ptr(), class.len() as i32) as usize;
     let class = String::from_utf16_lossy(&class[..n]);
@@ -3346,6 +3354,9 @@ pub fn is_fullscreen() -> bool {
 unsafe fn update_fullscreen(hwnd: HWND) {
     let now = foreground_fullscreen(hwnd);
     let changed = with(|s| std::mem::replace(&mut s.fullscreen, now) != now).unwrap_or(false);
+    if !now {
+        PEEK.with(|p| p.borrow_mut().remove(&(hwnd as isize)));
+    }
     if !changed {
         return;
     }
@@ -3356,6 +3367,73 @@ unsafe fn update_fullscreen(hwnd: HWND) {
         SetTimer(self::hwnd(), TIMER_FULL, 1000, None);
     } else {
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+
+// Über einer Vollbild-App (F11) ist die Leiste ganz versteckt, auch ihr Streifen –
+// der läge sonst sichtbar über Videos. Damit sie mit automatischem Ausblenden
+// trotzdem per Maus am Rand erreichbar bleibt, sieht ein langsamer Takt nach der
+// Maus. Nur bei Apps, die sich selbst als Vollbild melden (Browser, Electron),
+// und bei Win+Umschalt+F: Spiele tun das in der Regel nicht und bleiben ungestört.
+
+/// Abstand, in dem nach der Maus am Rand gesehen wird.
+const PEEK_MS: u32 = 150;
+/// So viele Takte hintereinander muss sie dort sein (kein Aufblitzen beim Vorbeifahren).
+const PEEK_TICKS: u8 = 2;
+
+thread_local! {
+    /// Leisten, die gerade über einer Vollbild-App gezeigt werden.
+    static PEEK: RefCell<std::collections::HashSet<isize>> = RefCell::new(std::collections::HashSet::new());
+    /// Takte, die die Maus schon am Rand steht.
+    static PEEK_COUNT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+fn peeking(hwnd: HWND) -> bool {
+    PEEK.with(|p| p.borrow().contains(&(hwnd as isize)))
+}
+
+/// Darf die Leiste über dem Vordergrundfenster per Maus erscheinen?
+unsafe fn peek_allowed() -> bool {
+    let fg = GetForegroundWindow();
+    !fg.is_null() && (crate::taskband::marked_fullscreen(fg) || crate::taskband::marked_fullscreen(GetAncestor(fg, GA_ROOTOWNER)) || crate::winstyle::fills_monitor(fg))
+}
+
+/// Steht die Maus auf dem Streifen der Kante, an der die Leiste läge?
+fn at_edge(pt: POINT, m: RECT, edge: crate::display::Edge) -> bool {
+    let r = edge_rect(m, edge, STRIP);
+    pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+}
+
+/// Takt, solange eine Vollbild-App die Leiste verdeckt: Maus am Rand → zeigen.
+unsafe fn peek_tick() {
+    let mut ci: CURSORINFO = zeroed();
+    ci.cbSize = size_of::<CURSORINFO>() as u32;
+    // Versteckter Mauszeiger (Video läuft) oder gedrückte Taste (Ziehen): nicht stören.
+    let usable = GetCursorInfo(&mut ci) != 0 && ci.flags & CURSOR_SHOWING != 0 && GetAsyncKeyState(VK_LBUTTON as i32) >= 0;
+    let edge = crate::display::edge();
+    let bar = all_bars().into_iter().find(|&b| !b.is_null() && IsWindowVisible(b) == 0 && at_edge(ci.ptScreenPos, monitor_rect(b, false), edge));
+    let Some(bar) = bar.filter(|_| usable && peek_allowed()) else {
+        PEEK_COUNT.with(|c| c.set(0));
+        return;
+    };
+    let n = PEEK_COUNT.with(|c| {
+        c.set(c.get().saturating_add(1));
+        c.get()
+    });
+    if n < PEEK_TICKS {
+        return;
+    }
+    PEEK_COUNT.with(|c| c.set(0));
+    PEEK.with(|p| p.borrow_mut().insert(bar as isize));
+    SetWindowPos(bar, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    autohide_tick(bar);
+}
+
+/// Die gezeigte Leiste ist wieder weggeglitten: über der Vollbild-App auch den
+/// Streifen verstecken.
+unsafe fn peek_end(hwnd: HWND) {
+    if PEEK.with(|p| p.borrow_mut().remove(&(hwnd as isize))) && foreground_fullscreen(hwnd) {
+        ShowWindow(hwnd, SW_HIDE);
     }
 }
 
@@ -3843,6 +3921,7 @@ unsafe fn sync_autohide() {
         SHAppBarMessage(ABM_REMOVE, &mut abd);
         SHAppBarMessage(ABM_NEW, &mut abd);
         set_pos(b);
+        peek_end(b);
     }
     // Explorer zeigt seine Leiste beim Umstellen gern wieder an.
     crate::shell::ensure_hidden();
@@ -4109,6 +4188,9 @@ unsafe fn autohide_tick(hwnd: HWND) {
         KillTimer(hwnd, TIMER_AUTOHIDE);
     } else {
         SetTimer(hwnd, TIMER_AUTOHIDE, ms, None);
+    }
+    if !moving && shown <= 0.0 && !want {
+        peek_end(hwnd);
     }
 }
 
@@ -4428,7 +4510,10 @@ unsafe fn secondaries_fullscreen() {
     for h in secondaries() {
         let full = foreground_fullscreen(h);
         let visible = IsWindowVisible(h) != 0;
-        if full && visible {
+        if !full {
+            PEEK.with(|p| p.borrow_mut().remove(&(h as isize)));
+        }
+        if full && visible && !peeking(h) {
             ShowWindow(h, SW_HIDE);
             SetTimer(self::hwnd(), TIMER_FULL, 1000, None);
             changed = true;
@@ -5549,10 +5634,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     InvalidateRect(h, null(), 0);
                 }
             }
-            let still = with(|s| s.fullscreen).unwrap_or(false) || secondaries().iter().any(|&h| IsWindowVisible(h) == 0);
+            let still = with(|s| s.fullscreen).unwrap_or(false) || secondaries().iter().any(|&h| IsWindowVisible(h) == 0 || peeking(h));
             if !still {
                 KillTimer(hwnd, TIMER_FULL);
             }
+            if still && autohide_on() {
+                SetTimer(hwnd, TIMER_PEEK, PEEK_MS, None);
+            } else {
+                KillTimer(hwnd, TIMER_PEEK);
+            }
+            0
+        }
+        WM_TIMER if wp == TIMER_PEEK => {
+            peek_tick();
             0
         }
         WM_TIMER if wp == TIMER_REFRESH => {
@@ -6643,6 +6737,18 @@ mod autohide_tests {
             assert!(same_rect(&on_screen, &cut), "{edge:?}");
             assert_eq!(if edge.vertical() { cut.right - cut.left } else { cut.bottom - cut.top }, STRIP);
         }
+    }
+
+    /// Über Vollbild-Apps weckt nur der äußerste Rand, auch auf einem Monitor
+    /// mit negativen Koordinaten.
+    #[test]
+    fn only_the_outer_edge_peeks() {
+        let m = RECT { left: -1920, top: 0, right: 0, bottom: 1080 };
+        let at = |x, y, e| at_edge(POINT { x, y }, m, e);
+        assert!(at(-900, 1079, Edge::Bottom) && at(-900, 1078, Edge::Bottom));
+        assert!(!at(-900, 1077, Edge::Bottom) && !at(10, 1079, Edge::Bottom));
+        assert!(at(-900, 0, Edge::Top) && !at(-900, 2, Edge::Top));
+        assert!(at(-1920, 500, Edge::Left) && at(-1, 500, Edge::Right) && !at(0, 500, Edge::Right));
     }
 
     #[test]
