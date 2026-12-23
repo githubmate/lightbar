@@ -461,14 +461,9 @@ pub fn snip_folder_label() -> String {
     if !chosen.is_empty() {
         return display_folder(std::path::Path::new(&chosen), profile);
     }
-    unsafe {
-        use windows::Win32::UI::Shell::{FOLDERID_Screenshots, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
-        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Screenshots, KNOWN_FOLDER_FLAG(0), None) else {
-            return t!("Bilder\\Bildschirmfotos", "Pictures\\Screenshots").to_string();
-        };
-        let s = p.to_string().unwrap_or_default();
-        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
-        display_folder(std::path::Path::new(&s), profile)
+    match util::known_folder(&windows::Win32::UI::Shell::FOLDERID_Screenshots) {
+        Some(s) => display_folder(std::path::Path::new(&s), profile),
+        None => t!("Bilder\\Bildschirmfotos", "Pictures\\Screenshots").to_string(),
     }
 }
 
