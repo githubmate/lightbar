@@ -136,6 +136,7 @@ pub unsafe fn start() {
         }
         log(&format!("Store-App-Host gestartet: {started}, bereit: {} (nach {} ms)", owner() != 0, t.elapsed().as_millis()));
         STARTING.store(false, Ordering::Release);
+        hide_minimized();
         // Switched off, or Lightbar gave up shell mode, while it was starting.
         if !crate::settings::get().store_apps || !crate::shellmode::active() {
             stop();
@@ -214,28 +215,37 @@ pub unsafe fn windows_shows_toast() -> bool {
 
 /// Minimised windows disappear instead of standing as small title bars at the
 /// bottom left. Explorer sets this at its start and takes it back when it
-/// ends. Windows minimised in between are moved off screen, where Windows puts
-/// them otherwise.
+/// ends; Windows then lines up all minimised windows on screen, also those that
+/// were hidden before. Setting it again doesn't hide them, so they are moved
+/// off screen here, where Windows puts them otherwise. As Windows can do that
+/// with a delay, this is called several times while the shell changes.
 pub unsafe fn hide_minimized() {
     const ARW_HIDE: i32 = 8;
     let mut m: MINIMIZEDMETRICS = std::mem::zeroed();
     m.cbSize = std::mem::size_of::<MINIMIZEDMETRICS>() as u32;
-    if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, m.cbSize, &mut m as *mut _ as _, 0) == 0 || m.iArrange & ARW_HIDE != 0 {
-        return;
+    if SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, m.cbSize, &mut m as *mut _ as _, 0) != 0 && m.iArrange & ARW_HIDE == 0 {
+        m.iArrange |= ARW_HIDE;
+        let ok = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, m.cbSize, &mut m as *mut _ as _, 0) != 0;
+        log(&format!("Minimierte Fenster ausblenden (sonst Explorers Aufgabe): {ok}"));
     }
-    m.iArrange |= ARW_HIDE;
-    let ok = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, m.cbSize, &mut m as *mut _ as _, 0) != 0;
     let mut moved = 0u32;
     EnumWindows(Some(move_off_screen), &mut moved as *mut u32 as LPARAM);
-    log(&format!("Minimierte Fenster ausblenden (sonst Explorers Aufgabe): {ok}, {moved} verschoben"));
+    if moved != 0 {
+        log(&format!("Minimierte Fenster vom Bildschirm geschoben: {moved}"));
+    }
 }
 
 /// Where Windows parks minimised windows while ARW_HIDE is set.
 const OFF_SCREEN: i32 = -32000;
 
-unsafe extern "system" fn move_off_screen(h: HWND, moved: LPARAM) -> BOOL {
+/// Does this window stand on screen as a small box?
+unsafe fn is_box(h: HWND) -> bool {
     let mut r: RECT = std::mem::zeroed();
-    if IsIconic(h) != 0 && IsWindowVisible(h) != 0 && GetWindowRect(h, &mut r) != 0 && r.left > OFF_SCREEN && r.top > OFF_SCREEN {
+    IsIconic(h) != 0 && IsWindowVisible(h) != 0 && GetWindowRect(h, &mut r) != 0 && r.left > OFF_SCREEN && r.top > OFF_SCREEN
+}
+
+unsafe extern "system" fn move_off_screen(h: HWND, moved: LPARAM) -> BOOL {
+    if is_box(h) {
         SetWindowPos(h, null_mut(), OFF_SCREEN, OFF_SCREEN, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
         *(moved as *mut u32) += 1;
     }
@@ -255,5 +265,39 @@ mod tests {
     fn host_path_matches_process_name() {
         // `process_name` returns lower case; both must name the same program.
         assert_eq!(path().file_name().map(|n| n.to_string_lossy().to_lowercase()).as_deref(), Some(EXE));
+    }
+
+    /// Real windows: a box left on screen by a shell without ARW_HIDE goes
+    /// away, and the window still comes back where it was.
+    #[test]
+    fn boxes_of_minimised_windows_are_moved_off_screen() {
+        unsafe {
+            let size = std::mem::size_of::<MINIMIZEDMETRICS>() as u32;
+            let mut old: MINIMIZEDMETRICS = std::mem::zeroed();
+            old.cbSize = size;
+            assert_ne!(SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, &mut old as *mut _ as _, 0), 0);
+            let mut shown = old;
+            shown.iArrange &= !8;
+            assert_ne!(SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, &mut shown as *mut _ as _, 0), 0);
+            let class = crate::util::w16("Static");
+            let h = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE, 50, 60, 400, 300, null_mut(), null_mut(), null_mut(), std::ptr::null());
+            assert!(!h.is_null());
+            ShowWindow(h, SW_MINIMIZE);
+            let before = is_box(h);
+            hide_minimized();
+            let after = is_box(h);
+            let mut now: MINIMIZEDMETRICS = std::mem::zeroed();
+            now.cbSize = size;
+            SystemParametersInfoW(SPI_GETMINIMIZEDMETRICS, size, &mut now as *mut _ as _, 0);
+            ShowWindow(h, SW_RESTORE);
+            let mut r: RECT = std::mem::zeroed();
+            GetWindowRect(h, &mut r);
+            DestroyWindow(h);
+            SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, size, &mut old as *mut _ as _, 0);
+            assert!(before, "without ARW_HIDE a minimised window stands on screen");
+            assert!(!after, "box still on screen");
+            assert_ne!(now.iArrange & 8, 0);
+            assert_eq!((r.left, r.top), (50, 60));
+        }
     }
 }

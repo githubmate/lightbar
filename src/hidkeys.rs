@@ -45,6 +45,9 @@ const VOLUME_WAIT_MS: u32 = 150;
 const TIMER_VOLUME: usize = 60;
 const TIMER_SETTLE: usize = 61;
 const TIMER_WHO: usize = 62;
+const TIMER_SHOW: usize = 63;
+/// So spät nach der letzten Taste steht Windows' eigener Schritt sicher fest.
+const SHOW_MS: u32 = 250;
 /// So lange hat Windows (Store-App-Host) Zeit, die Helligkeit selbst zu ändern.
 const WHO_MS: u32 = 300;
 /// So lange nach dem letzten Helligkeitsschritt wird das Ergebnis geprüft.
@@ -240,7 +243,12 @@ unsafe fn brightness(bar: HWND, usage: u16, delta: i32) {
         return step(bar, usage, delta);
     }
     match WINDOWS_STEPS.get() {
-        Some(true) => {}
+        // Windows stellt, zeigt ohne Explorer aber keine Anzeige: die kommt von
+        // hier, sofort und noch einmal mit dem endgültigen Wert.
+        Some(true) => {
+            show_level();
+            SetTimer(bar, TIMER_SHOW, SHOW_MS, Some(show_due));
+        }
         Some(false) => step(bar, usage, delta),
         None => {
             let before = match WATCHED.get() {
@@ -253,6 +261,18 @@ unsafe fn brightness(bar: HWND, usage: u16, delta: i32) {
     }
 }
 
+/// Aktuelle Helligkeit kurz anzeigen, ohne sie zu ändern.
+unsafe fn show_level() {
+    if let Ok(v) = Lcd::open().and_then(|lcd| lcd.get()) {
+        crate::taskview::osd_text(tf!("Helligkeit {} %", "Brightness {} %", v));
+    }
+}
+
+unsafe extern "system" fn show_due(bar: HWND, _: u32, id: usize, _: u32) {
+    KillTimer(bar, id);
+    show_level();
+}
+
 unsafe extern "system" fn who_steps(bar: HWND, _: u32, id: usize, _: u32) {
     KillTimer(bar, id);
     let Some((before, sum)) = WATCHED.take() else { return };
@@ -263,7 +283,10 @@ unsafe extern "system" fn who_steps(bar: HWND, _: u32, id: usize, _: u32) {
     }
     WINDOWS_STEPS.set(Some(now != before));
     log(&format!("Helligkeit mit Store-App-Host: {before} → {now}, Windows stellt selbst: {}", now != before));
-    if now == before {
+    if now != before {
+        show_level();
+        SetTimer(bar, TIMER_SHOW, SHOW_MS, Some(show_due));
+    } else {
         step(bar, if sum > 0 { 0x6F } else { 0x70 }, sum);
     }
 }

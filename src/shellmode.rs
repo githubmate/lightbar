@@ -312,6 +312,13 @@ pub unsafe fn enter(ours: HWND) -> bool {
         CloseHandle(proc as HANDLE);
         log(&format!("Shell-Test: Explorer beendet: {done} (nach {} ms)", t.elapsed().as_millis()));
         PostMessageW(bar as HWND, crate::bar::WM_BAR_SHELL_STOPPED, done as usize, 0);
+        // Windows ordnet die minimierten Fenster womöglich erst danach an.
+        for pause in [1, 3] {
+            std::thread::sleep(std::time::Duration::from_secs(pause));
+            if active() {
+                crate::apphost::hide_minimized();
+            }
+        }
     });
     true
 }
