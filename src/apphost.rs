@@ -34,7 +34,7 @@ use crate::util::log;
 pub const EXE: &str = "shellappruntime.exe";
 /// The host gets this long to create its shell window.
 const START_WAIT: Duration = Duration::from_secs(15);
-const EXIT_WAIT_MS: u32 = 3000;
+const EXIT_WAIT_MS: u32 = 1500;
 
 /// Process id last recognised as the host (0 = none), so that `ready` needs no
 /// process query.
@@ -213,7 +213,9 @@ pub unsafe fn windows_shows_toast() -> bool {
 }
 
 /// Minimised windows disappear instead of standing as small title bars at the
-/// bottom left. Explorer sets this per session at its start.
+/// bottom left. Explorer sets this at its start and takes it back when it
+/// ends. Windows minimised in between are moved off screen, where Windows puts
+/// them otherwise.
 pub unsafe fn hide_minimized() {
     const ARW_HIDE: i32 = 8;
     let mut m: MINIMIZEDMETRICS = std::mem::zeroed();
@@ -223,7 +225,21 @@ pub unsafe fn hide_minimized() {
     }
     m.iArrange |= ARW_HIDE;
     let ok = SystemParametersInfoW(SPI_SETMINIMIZEDMETRICS, m.cbSize, &mut m as *mut _ as _, 0) != 0;
-    log(&format!("Minimierte Fenster ausblenden (sonst Explorers Aufgabe): {ok}"));
+    let mut moved = 0u32;
+    EnumWindows(Some(move_off_screen), &mut moved as *mut u32 as LPARAM);
+    log(&format!("Minimierte Fenster ausblenden (sonst Explorers Aufgabe): {ok}, {moved} verschoben"));
+}
+
+/// Where Windows parks minimised windows while ARW_HIDE is set.
+const OFF_SCREEN: i32 = -32000;
+
+unsafe extern "system" fn move_off_screen(h: HWND, moved: LPARAM) -> BOOL {
+    let mut r: RECT = std::mem::zeroed();
+    if IsIconic(h) != 0 && IsWindowVisible(h) != 0 && GetWindowRect(h, &mut r) != 0 && r.left > OFF_SCREEN && r.top > OFF_SCREEN {
+        SetWindowPos(h, null_mut(), OFF_SCREEN, OFF_SCREEN, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        *(moved as *mut u32) += 1;
+    }
+    1
 }
 
 #[cfg(test)]

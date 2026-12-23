@@ -266,6 +266,11 @@ const EXPERIENCE_HOST_EXE: &str = "ShellExperienceHost.exe";
 /// (wParam 1 = Explorer beendet). `false`: Explorer ließ sich nicht einmal
 /// bitten – dann läuft Lightbar wie gewohnt daneben.
 pub unsafe fn enter(ours: HWND) -> bool {
+    // Läuft schon: Beim Start kann Explorers "TaskbarCreated" (siehe
+    // `explorer_returned`) dem Aufruf aus `main` zuvorkommen.
+    if STOPPING.load(Ordering::Relaxed) {
+        return true;
+    }
     let ex = explorer_tray(ours);
     if ex.is_null() {
         // Neustart durch den Wächter: Explorer ist schon weg.
@@ -288,7 +293,14 @@ pub unsafe fn enter(ours: HWND) -> bool {
     let (proc, bar) = (proc as isize, ours as isize);
     std::thread::spawn(move || unsafe {
         let t = std::time::Instant::now();
-        let mut done = WaitForSingleObject(proc as HANDLE, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+        // Explorer nimmt beim Beenden zurück, dass minimierte Fenster
+        // verschwinden, und kann danach noch lange hängen: bis zu seinem Ende
+        // immer wieder setzen, sonst stehen sie als Kästchen unten links.
+        let mut done = false;
+        while !done && t.elapsed().as_millis() < EXIT_WAIT_MS as u128 {
+            done = WaitForSingleObject(proc as HANDLE, 250) == WAIT_OBJECT_0;
+            crate::apphost::hide_minimized();
+        }
         // Explorer hängt (z. B. an einem offenen Fehlerdialog) und endet nicht
         // regulär: im Testmodus erzwingen, mit Exit-Code 0, damit Winlogon ihn
         // nicht als abgestürzt neu startet. Lightbars Ende startet ihn wieder.

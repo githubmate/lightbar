@@ -111,7 +111,9 @@ pub fn launch(id: &str) {
     if id.contains('!') && crate::apphost::ready() {
         let id = id.to_string();
         crate::apphost::in_background(move || {
-            if !unsafe { activate(&id) } {
+            let ok = unsafe { activate(&id) };
+            crate::util::log(&format!("App-Start über Store-App-Host: {ok}"));
+            if !ok {
                 launch_direct(&id);
             }
         });
