@@ -32,10 +32,10 @@ use crate::util::*;
 
 /// Neue Toasts liegen in `INBOX` (vom Beobachter-Thread an das Fenster).
 const WM_TOAST_NEW: u32 = WM_APP + 1;
-/// wParam von WM_TOAST_NEW: nur in die Liste, kein Popup.
-const LIST_ONLY: usize = 2;
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 6000;
+/// Wichtige eigene Hinweise (Akku) stehen länger.
+const URGENT_MS: u32 = 20_000;
 /// Nachsehen, ob die Datenbank sich geändert hat (siehe Beobachter).
 const POLL_MS: u32 = 2000;
 /// Höchstens so viele Toasts in der Liste (Win+N) und in der Warteschlange.
@@ -56,6 +56,12 @@ pub struct Toast {
     pub launch: String,
     /// Eingang (FILETIME, UTC), 0 = unbekannt.
     pub arrived: i64,
+    /// Sprechblase eines Tray-Icons: Klick und Ablauf bekommt dessen App gemeldet.
+    pub balloon: Option<crate::tray::Source>,
+    /// Nur in die Liste, kein Popup (Windows zeigt den Toast selbst).
+    pub list_only: bool,
+    /// Auch über Vollbild-Apps und länger zeigen.
+    pub urgent: bool,
 }
 
 static HWND_POP: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
@@ -253,25 +259,26 @@ pub fn parse(aumid: &str, xml: &str) -> Option<Toast> {
     let uri = (attr(xml, "toast", "activationType").as_deref() == Some("protocol")).then(|| attr(xml, "toast", "launch")).flatten();
     let title = texts.remove(0);
     let launch = attr(xml, "toast", "launch").unwrap_or_default();
-    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri, launch, arrived: 0 })
+    Some(Toast { aumid: aumid.to_string(), app: String::new(), title, body: texts.join("\n"), uri, launch, ..Default::default() })
 }
 
 // ------------------------------------------------------------ Beobachter
 
 /// Im Shell-Modus aufrufen, wenn Explorer weg ist: Fenster anlegen und den
-/// Ordner der Datenbank beobachten. Mehrfacher Aufruf schadet nicht.
+/// Ordner der Datenbank beobachten. Mehrfacher Aufruf schadet nicht. Das
+/// Fenster gibt es auch ohne lesbare Datenbank (Sprechblasen, eigene Hinweise).
 pub unsafe fn start(inst: HINSTANCE) {
-    if !HWND_POP.load(Ordering::Relaxed).is_null() {
+    if HWND_POP.load(Ordering::Relaxed).is_null() {
+        create(inst);
+    }
+    let hwnd = HWND_POP.load(Ordering::Relaxed);
+    if hwnd.is_null() || !STOP.load(Ordering::Relaxed).is_null() {
         return;
     }
     let Some(dir) = db_dir() else { return };
     let Some(db) = open_db() else { return };
     let last = max_id(&db);
     drop(db);
-    let hwnd = create(inst);
-    if hwnd.is_null() {
-        return;
-    }
     let stop = CreateEventW(null(), 1, 0, null());
     let change = FindFirstChangeNotificationW(w16(&dir.to_string_lossy()).as_ptr(), 0, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
     if stop.is_null() || change == INVALID_HANDLE_VALUE {
@@ -347,7 +354,7 @@ pub unsafe fn start(inst: HINSTANCE) {
             }
             last = max;
             if !new.is_empty() {
-                let new = named(new);
+                let mut new = named(new);
                 // Zeichnet Windows den Toast selbst (nur mit Store-App-Host
                 // möglich), kommt er nur in die Liste. Sein Banner braucht einen
                 // Moment, bis es zu sehen ist.
@@ -361,14 +368,10 @@ pub unsafe fn start(inst: HINSTANCE) {
                     }
                     log(&format!("Toasts: Windows zeigt selbst: {native}"));
                 }
-                if native {
-                    if let Ok(mut inbox) = INBOX.lock() {
-                        inbox.extend(new);
-                    }
-                    PostMessageW(hwnd as HWND, WM_TOAST_NEW, LIST_ONLY, 0);
-                } else {
-                    deliver(new);
+                for t in &mut new {
+                    t.list_only = native;
                 }
+                deliver(new);
             }
         }
         FindCloseChangeNotification(change);
@@ -405,19 +408,63 @@ thread_local! {
     static UI: RefCell<Ui> = RefCell::new(Ui::default());
 }
 
-unsafe fn create(inst: HINSTANCE) -> HWND {
+unsafe fn create(inst: HINSTANCE) {
     let class = w16("LightbarToast");
     register_class(inst, &class, Some(wndproc), 0);
     let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
     if hwnd.is_null() {
         log("Toasts: Fenster nicht anlegbar");
-        return hwnd;
+        return;
     }
     let (round_pref, border): (u32, u32) = (2, BORDER);
     DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
     DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
     HWND_POP.store(hwnd, Ordering::Relaxed);
-    hwnd
+}
+
+/// Toast von Lightbar selbst (Sprechblase, eigener Hinweis), von jedem Thread.
+/// `false`: noch kein Fenster dafür (Explorer läuft noch).
+pub unsafe fn show(mut t: Toast) -> bool {
+    let hwnd = HWND_POP.load(Ordering::Relaxed);
+    if hwnd.is_null() || !crate::shellmode::active() {
+        return false;
+    }
+    let mut now: FILETIME = std::mem::zeroed();
+    windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime(&mut now);
+    t.arrived = (now.dwHighDateTime as i64) << 32 | now.dwLowDateTime as i64;
+    if let Ok(mut inbox) = INBOX.lock() {
+        inbox.push(t);
+    }
+    PostMessageW(hwnd, WM_TOAST_NEW, 0, 0) != 0
+}
+
+/// Eigener Hinweis; `uri` öffnet sich beim Klick.
+pub unsafe fn notice(title: &str, body: &str, uri: Option<&str>, urgent: bool) -> bool {
+    show(Toast { app: "Lightbar".into(), title: title.into(), body: body.into(), uri: uri.map(str::to_string), urgent, ..Default::default() })
+}
+
+/// Die App hat ihre Sprechblase zurückgezogen (UI-Thread): Popup schließen und
+/// Wartendes verwerfen; in der Liste bleibt sie.
+pub unsafe fn withdraw(source: crate::tray::Source) {
+    if let Ok(mut inbox) = INBOX.lock() {
+        inbox.retain(|t| t.balloon != Some(source));
+    }
+    let shown = UI.with(|u| {
+        let mut u = u.borrow_mut();
+        u.queue.retain(|t| t.balloon != Some(source));
+        u.shown.take_if(|t| t.balloon == Some(source)).is_some()
+    });
+    if shown {
+        crate::tray::balloon_event(source, crate::tray::NIN_BALLOONHIDE);
+        next(HWND_POP.load(Ordering::Relaxed));
+    }
+}
+
+/// Das gezeigte Popup ist weg, ohne dass es angeklickt wurde.
+unsafe fn dismissed() {
+    if let Some(s) = UI.with(|u| u.borrow_mut().shown.take()).and_then(|t| t.balloon) {
+        crate::tray::balloon_event(s, crate::tray::NIN_BALLOONTIMEOUT);
+    }
 }
 
 /// Schriften (App-Name, Titel, Text) für diese DPI.
@@ -474,7 +521,10 @@ unsafe fn next(hwnd: HWND) {
     if let Some(t) = &t {
         log(&format!("Toasts: Popup für {}", t.app));
         place(hwnd, 1, false);
-        SetTimer(hwnd, TIMER_HIDE, SHOW_MS, None);
+        SetTimer(hwnd, TIMER_HIDE, if t.urgent { URGENT_MS } else { SHOW_MS }, None);
+        if let Some(s) = t.balloon {
+            crate::tray::balloon_event(s, crate::tray::NIN_BALLOONSHOW);
+        }
     } else if UI.with(|u| !u.borrow().list) {
         KillTimer(hwnd, TIMER_HIDE);
         ShowWindow(hwnd, SW_HIDE);
@@ -487,10 +537,10 @@ pub unsafe fn toggle_list() {
     if hwnd.is_null() {
         return;
     }
+    dismissed();
     let open = UI.with(|u| {
         let mut u = u.borrow_mut();
         u.list = !u.list;
-        u.shown = None;
         u.list
     });
     KillTimer(hwnd, TIMER_HIDE);
@@ -506,6 +556,10 @@ pub unsafe fn toggle_list() {
 /// App (COM, `INotificationActivationCallback`, mit den `launch`-Argumenten),
 /// sonst die App selbst. Auf eigenem Thread: Der Aktivator kann erst starten.
 unsafe fn open(t: &Toast) {
+    if let Some(s) = t.balloon {
+        crate::tray::balloon_event(s, crate::tray::NIN_BALLOONUSERCLICK);
+        return;
+    }
     if let Some(u) = t.uri.as_deref().filter(|u| !u.is_empty()) {
         shell_open(u, "", SW_SHOWNORMAL);
         return;
@@ -657,13 +711,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TOAST_NEW => {
             let new = INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
             let full = fullscreen();
-            let quiet = full || wp == LIST_ONLY;
             if full {
                 log("Toasts: Vollbild im Vordergrund – kein Popup");
             }
             let idle = UI.with(|u| {
                 let mut u = u.borrow_mut();
                 for t in new {
+                    let quiet = t.list_only || (full && !t.urgent);
                     u.history.push_back(t.clone());
                     if u.history.len() > HISTORY {
                         u.history.pop_front();
@@ -682,6 +736,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_TIMER if wp == TIMER_HIDE => {
+            dismissed();
             next(hwnd);
             0
         }
@@ -696,7 +751,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if list {
                 toggle_list();
             } else {
-                UI.with(|u| u.borrow_mut().shown = None);
+                if msg == WM_LBUTTONUP {
+                    UI.with(|u| u.borrow_mut().shown = None);
+                } else {
+                    dismissed();
+                }
                 next(hwnd);
             }
             if let (WM_LBUTTONUP, Some(t)) = (msg, hit) {

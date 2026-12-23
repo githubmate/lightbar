@@ -4,7 +4,7 @@
 //! Win+A die Schnelleinstellungen, Win+T/Win+B den Tastaturfokus in der
 //! Leiste bzw. im Infobereich, Win+1…9/0 die Taskleisten-Apps (mit Shift
 //! neue Instanz, mit Strg letztes Fenster, mit Alt Sprungliste). Andere
-//! Kombinationen wie Win+E oder Win+Shift+S laufen unverändert an Windows
+//! Kombinationen wie Win+L oder Win+V laufen unverändert an Windows
 //! durch. Damit Windows beim Loslassen nicht zusätzlich sein eigenes
 //! Startmenü öffnet, schicken wir vorher eine unbelegte Maskierungstaste (0xE8) – Windows sieht dann eine Kombination.
 //!
@@ -59,7 +59,7 @@ unsafe fn modifiers() -> (bool, bool, bool) {
 unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usize)> {
     let a = action(vk, mods)?;
     // Diese Kürzel bedient sonst Explorer; ohne ihn übernimmt Lightbar sie.
-    let shell_only = matches!(a, Action::Notifications | Action::Desktop | Action::Snap(_) | Action::Snip | Action::TaskView | Action::VDesk(_));
+    let shell_only = matches!(a, Action::Notifications | Action::Desktop | Action::Snap(_) | Action::Snip | Action::TaskView | Action::VDesk(_) | Action::Shell(_));
     if shell_only && !crate::shellmode::active() {
         return None;
     }
@@ -84,6 +84,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::JumpList(n) => (bar::hwnd(), bar::WM_BAR_NUM_JUMP, n),
         Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
         Action::Zone(next) => (bar::hwnd(), bar::WM_BAR_ZONE, next as usize),
+        Action::Shell(k) => (bar::hwnd(), bar::WM_BAR_SHELLKEY, k as usize),
     })
 }
 
@@ -118,6 +119,8 @@ enum Action {
     Crop,
     /// Win+Alt+←/→: aktives Fenster in die vorige/nächste Fensterzone (`zones`).
     Zone(bool),
+    /// Win+E, Win+R, Win+P … (`shellkeys`), nur im Shell-Modus.
+    Shell(crate::shellkeys::Key),
 }
 
 /// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
@@ -125,6 +128,7 @@ enum Action {
 /// Shift = neue Instanz, Strg = letztes aktives Fenster, Alt = Sprungliste.
 fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
     use crate::shortcuts::Named as N;
+    use crate::shellkeys::Key;
     use crate::winops::Snap;
     // Anpassbare Kürzel (shortcuts.txt, sonst die Vorgaben).
     if let Some(n) = crate::shortcuts::lookup(vk, (shift, ctrl, alt)) {
@@ -155,6 +159,12 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::ZonePrev => Action::Zone(false),
             N::ZoneNext => Action::Zone(true),
             N::Fullscreen => Action::Fullscreen,
+            N::Files => Action::Shell(Key::Files),
+            N::Run => Action::Shell(Key::Run),
+            N::Project => Action::Shell(Key::Project),
+            N::Cast => Action::Shell(Key::Cast),
+            N::Settings => Action::Shell(Key::Settings),
+            N::Screenshot => Action::Shell(Key::Screenshot),
         });
     }
     let nth = match vk {
@@ -407,7 +417,7 @@ mod tests {
         assert_eq!(action(VK_KEY_T, NONE), Some(Action::FocusTasks));
         assert_eq!(action(VK_KEY_B, NONE), Some(Action::FocusTray));
         // Win+Shift+S und Win+D bedient Lightbar (nur im Shell-Test, siehe
-        // shortcut); Win+Strg+D, Win+E bleiben bei Windows.
+        // shortcut); ebenso Win+E.
         assert_eq!(action(VK_KEY_S, SHIFT), Some(Action::Snip));
         assert_eq!(action(VK_KEY_T, SHIFT), Some(Action::TextExtract));
         assert_eq!(action(b'V' as u16, SHIFT), Some(Action::Paste(crate::paste::MENU)));
@@ -423,7 +433,8 @@ mod tests {
         assert_eq!(action(VK_RIGHT, (true, true, false)), Some(Action::VDesk(5)));
         assert_eq!(action(VK_LEFT, ALT), Some(Action::Zone(false)));
         assert_eq!(action(VK_RIGHT, ALT), Some(Action::Zone(true)));
-        assert_eq!(action(b'E' as u16, NONE), None);
+        assert_eq!(action(b'E' as u16, NONE), Some(Action::Shell(crate::shellkeys::Key::Files)));
+        assert_eq!(action(VK_SNAPSHOT, NONE), Some(Action::Shell(crate::shellkeys::Key::Screenshot)));
         assert_eq!(action(VK_KEY_B, ALT), None);
         assert_eq!(action(VK_KEY_T, (true, true, false)), Some(Action::Crop));
     }

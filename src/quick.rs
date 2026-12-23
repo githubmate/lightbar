@@ -1339,7 +1339,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if !crate::tray::explorer_tray(crate::bar::hwnd()).is_null() {
                         send_keys(&[(VK_LWIN, false), (b'K' as u16, false), (b'K' as u16, true), (VK_LWIN, true)]);
                     } else {
-                        shell_open("ms-settings-connectabledevices:devicediscovery", "", SW_SHOWNORMAL);
+                        crate::shellkeys::cast();
                     }
                 }
                 Some(Act::Studio) => {
@@ -1383,7 +1383,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 Some(Act::Project) => {
                     hide(hwnd);
-                    send_keys(&[(VK_LWIN, false), (b'P' as u16, false), (b'P' as u16, true), (VK_LWIN, true)]);
+                    if crate::shellmode::active() {
+                        crate::shellkeys::project_menu();
+                    } else {
+                        send_keys(&[(VK_LWIN, false), (b'P' as u16, false), (b'P' as u16, true), (VK_LWIN, true)]);
+                    }
                 }
                 Some(Act::Mute) => {
                     status::toggle_mute();

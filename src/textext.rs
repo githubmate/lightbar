@@ -203,6 +203,19 @@ pub unsafe fn start_snip() {
     begin(Mode::Snip);
 }
 
+/// Win+Druck im Shell-Modus: alle Bildschirme ohne Auswahl in die
+/// Zwischenablage und als PNG.
+pub unsafe fn full_screenshot() {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let px = Capture::take().and_then(|c| c.pixels(&RECT { left: 0, top: 0, right: c.w, bottom: c.h }, u32::MAX));
+    match px {
+        Some((buf, w, h)) => save_snip(buf, w, h),
+        None => BUSY.store(false, Ordering::Release),
+    }
+}
+
 unsafe fn begin(mode: Mode) {
     if BUSY.swap(true, Ordering::AcqRel) {
         return;
@@ -302,6 +315,11 @@ unsafe fn finish_snip(hwnd: HWND) {
         return;
     };
     close(hwnd, true);
+    save_snip(buf, w, h);
+}
+
+/// Bild kopieren und speichern; gibt `BUSY` am Ende frei.
+unsafe fn save_snip(buf: Vec<u8>, w: i32, h: i32) {
     let copied = set_clipboard_dib(&buf, w, h);
     let chosen = crate::settings::get().snip_folder;
     let spawned = std::thread::Builder::new().name("snip".into()).stack_size(256 * 1024).spawn(move || {

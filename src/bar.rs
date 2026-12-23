@@ -133,6 +133,8 @@ pub const WM_BAR_ZONE: u32 = WM_APP + 80;
 pub const WM_BAR_PASTE: u32 = WM_APP + 96;
 /// Vollbild für das aktive Fenster an/aus (Win+Shift+F).
 pub const WM_BAR_FULLSCREEN: u32 = WM_APP + 110;
+/// Win+E, Win+R, Win+P … im Shell-Modus: wParam = `shellkeys::Key`.
+pub const WM_BAR_SHELLKEY: u32 = WM_APP + 111;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1709,7 +1711,7 @@ unsafe fn click_group(g: &Group) {
     }
 }
 
-fn app_name(exe: &str) -> String {
+pub(crate) fn app_name(exe: &str) -> String {
     let stem = Path::new(exe).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let mut c = stem.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -2221,6 +2223,7 @@ unsafe fn schedule_clock(hwnd: HWND) {
 /// Status neu lesen; nur bei Änderung die Status-Symbole neu zeichnen.
 unsafe fn update_status(hwnd: HWND) {
     let s = status::poll();
+    crate::battery::check(s.battery);
     let changed = with(|st| {
         let changed = st.status.as_ref() != Some(&s);
         st.status = Some(s);
@@ -5397,6 +5400,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(d) = crate::winops::Snap::from_wparam(wp) {
                 crate::winops::snap(d);
             }
+            0
+        }
+        WM_BAR_SHELLKEY => {
+            crate::shellkeys::handle(wp);
             0
         }
         WM_BAR_SNIP => {

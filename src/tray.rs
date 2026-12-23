@@ -32,9 +32,14 @@ const NIF_MESSAGE: u32 = 0x01;
 const NIF_ICON: u32 = 0x02;
 const NIF_TIP: u32 = 0x04;
 const NIF_STATE: u32 = 0x08;
+const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x01;
 const NIN_SELECT: u32 = WM_USER;
+pub const NIN_BALLOONSHOW: u32 = WM_USER + 2;
+pub const NIN_BALLOONHIDE: u32 = WM_USER + 3;
+pub const NIN_BALLOONTIMEOUT: u32 = WM_USER + 4;
+pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
 
 /// NOTIFYICONDATAW, wie die Shell es über Prozess- und Bitness-Grenzen
 /// transportiert: Handles sind immer 32 Bit breit.
@@ -258,6 +263,56 @@ impl TrayIcon {
     }
 }
 
+/// Icon, von dem eine Sprechblase stammt.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Source {
+    owner: isize,
+    uid: u32,
+}
+
+/// Titel und Text einer Sprechblase; ohne Titel springt `fallback` ein
+/// (rein, testbar). `None` = kein Text, die Sprechblase wird zurückgezogen.
+fn balloon_text(title: &str, info: &str, fallback: &str) -> Option<(String, String)> {
+    let (title, info) = (title.trim(), info.trim());
+    if info.is_empty() {
+        return None;
+    }
+    let title = if title.is_empty() { fallback.lines().next().unwrap_or("").trim() } else { title };
+    Some(if title.is_empty() { (info.to_string(), String::new()) } else { (title.to_string(), info.to_string()) })
+}
+
+impl TrayIcon {
+    fn balloon(&self, nid: &NotifyIconData32) -> (Source, Option<crate::toasts::Toast>) {
+        let source = Source { owner: self.owner as isize, uid: self.uid };
+        let toast = balloon_text(&wstr(&nid.info_title), &wstr(&nid.info), &self.tip).map(|(title, body)| crate::toasts::Toast {
+            app: self.exe.as_deref().map(crate::bar::app_name).unwrap_or_default(),
+            title,
+            body,
+            balloon: Some(source),
+            ..Default::default()
+        });
+        (source, toast)
+    }
+}
+
+/// Der App melden, was mit ihrer Sprechblase geschah (`NIN_BALLOON…`).
+pub unsafe fn balloon_event(source: Source, event: u32) {
+    let found = ICONS.with(|c| c.borrow().iter().find(|i| i.owner as isize == source.owner && i.uid == source.uid).map(|i| (i.owner, i.callback, i.version)));
+    let Some((owner, callback, version)) = found else { return };
+    if callback == 0 || IsWindow(owner) == 0 {
+        return;
+    }
+    let mut anchor: POINT = zeroed();
+    GetCursorPos(&mut anchor);
+    if event == NIN_BALLOONUSERCLICK {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(owner, &mut pid);
+        AllowSetForegroundWindow(pid);
+    }
+    let (wp, lp) = encode(version, source.uid, anchor, event);
+    SendNotifyMessageW(owner, callback, wp, lp);
+}
+
 /// Was eine Tray-Meldung an der Leiste ändert.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum TrayChange {
@@ -322,10 +377,11 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
     }
     let nid = data.nid;
     let shown = SHOWN.load(std::sync::atomic::Ordering::Relaxed);
-    let (ok, change, overflow_dirty) = ICONS.with(|cell| {
+    let (ok, change, overflow_dirty, balloon) = ICONS.with(|cell| {
         let mut icons = cell.borrow_mut();
         let pos = icons.iter().position(|i| i.matches(&nid));
         let before = pos.map(|i| icons[i].place()).unwrap_or(Place::Gone);
+        let source = pos.map(|i| Source { owner: icons[i].owner as isize, uid: icons[i].uid });
         let ok = match (data.message, pos) {
             (NIM_ADD, None) => {
                 let exe = owner_exe(handle32(nid.hwnd));
@@ -365,6 +421,15 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
             (m, Some(_)) if m > NIM_SETVERSION || m == 3 => true,
             _ => false,
         };
+        // Sprechblase: neuer Text, oder zurückgezogen (leerer Text, Icon weg).
+        let has_info = matches!(data.message, NIM_ADD | NIM_MODIFY) && nid.flags & NIF_INFO != 0;
+        let balloon = match pos {
+            _ if !ok => None,
+            None => icons.last().filter(|_| has_info).map(|i| i.balloon(&nid)),
+            Some(_) if data.message == NIM_DELETE => source.map(|s| (s, None)),
+            Some(i) if has_info => Some(icons[i].balloon(&nid)),
+            _ => None,
+        };
         // Das Icon danach: neu angelegt hinten, sonst an seinem Platz.
         let (after, at) = match (data.message, pos) {
             (NIM_ADD, None) if ok => (icons.last().map(|i| i.place()).unwrap_or(Place::Gone), icons.len().checked_sub(1)),
@@ -378,8 +443,19 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
         let (change, overflow_dirty) = classify(before, after, icon_changed, shown_in_bar);
         // Entfernen verschiebt die Plätze aller späteren Icons (Überlauf-Felder!).
         let overflow_dirty = overflow_dirty || data.message == NIM_DELETE && pos.is_some();
-        (ok, change, overflow_dirty)
+        (ok, change, overflow_dirty, balloon)
     });
+    // Mit Explorer macht dieser aus Sprechblasen Benachrichtigungen
+    // (`forward_to_explorer`), ohne ihn zeigt sie Lightbar.
+    if crate::shellmode::active() {
+        match balloon {
+            Some((_, Some(toast))) => {
+                crate::toasts::show(toast);
+            }
+            Some((source, None)) => crate::toasts::withdraw(source),
+            None => {}
+        }
+    }
     // Offener Überlauf: sofort neu zeichnen. Seine Felder verweisen auf Plätze in
     // der Icon-Liste, die sich beim Entfernen verschieben – ein Klick träfe
     // sonst die falsche App.
@@ -991,6 +1067,25 @@ pub fn overflow_visible() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balloon_texts() {
+        let t = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(balloon_text("Backup", "Done", "Tool"), t("Backup", "Done"));
+        // Without a title: the icon's tooltip (first line), else the text itself.
+        assert_eq!(balloon_text("", "Done", "Tool\n3 files"), t("Tool", "Done"));
+        assert_eq!(balloon_text(" ", "Done", ""), t("Done", ""));
+        // An empty text takes the balloon back.
+        assert_eq!(balloon_text("Backup", "", "Tool"), None);
+    }
+
+    /// The structure as Shell_NotifyIcon sends it (documented 32-bit layout).
+    #[test]
+    fn balloon_fields_are_where_windows_puts_them() {
+        assert_eq!(std::mem::offset_of!(NotifyIconData32, info), 288);
+        assert_eq!(std::mem::offset_of!(NotifyIconData32, info_title), 804);
+        assert_eq!(size_of::<NotifyIconData32>(), 956);
+    }
 
     #[test]
     fn click_messages_like_explorer() {
