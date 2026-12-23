@@ -216,6 +216,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         // Shell-Modus: Lautstärketasten (auch Fn+F2/F3 der Hersteller) bediente
         // sonst Explorer. Geschluckt, damit nichts doppelt verstellt.
         if handle && crate::shellmode::active() && matches!(vk, VK_VOLUME_MUTE | VK_VOLUME_DOWN | VK_VOLUME_UP) {
+            crate::hidkeys::volume_seen();
             if down {
                 let cmd = match vk {
                     VK_VOLUME_MUTE => 0,

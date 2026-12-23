@@ -22,6 +22,7 @@ mod chat;
 mod destlist;
 mod display;
 mod genbg;
+mod hidkeys;
 mod jumplist;
 mod kbd;
 mod keyhook;

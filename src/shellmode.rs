@@ -300,6 +300,8 @@ unsafe fn finish_enter() {
     // Ob Windows' eigener Toast-Host noch läuft (nur zur Information: Starten
     // lässt er sich ohne Explorer nicht, siehe Test-Protokolle).
     log(&format!("Shell-Test: ShellExperienceHost läuft: {}", running_in_session(EXPERIENCE_HOST_EXE)));
+    // Touchpad-Gesten und Tasten für die Helligkeit (sonst Explorers Aufgabe).
+    crate::hidkeys::start(crate::bar::hwnd());
     crate::shell::announce_tray();
     // Schwarzer Bildschirm ohne Explorer: zeigen, dass Lightbar bereit ist.
     crate::welcome::show();

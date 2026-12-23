@@ -5248,6 +5248,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             HSHELL_REDRAW if !is_known(target) && is_task_window(target) => {
                 SetTimer(hwnd, TIMER_REFRESH, 150, None);
             }
+            // Nur an der Hauptleiste: `lp` ist hier kein Fenster, sondern der Befehl.
+            HSHELL_APPCOMMAND => crate::hidkeys::on_appcommand(hwnd, lp),
             HSHELL_REDRAW if wp & 0x8000 != 0 => kick(hwnd), // Blinken (Aufmerksamkeit)
             _ => {}
         }
@@ -5417,6 +5419,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             update_fullscreen(hwnd);
             secondaries_fullscreen();
             0
+        }
+        // Helligkeits-/Lautstärketasten als HID-Bericht (nur im Shell-Modus).
+        WM_INPUT => {
+            crate::hidkeys::on_input(hwnd, lp);
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_BAR_VOLUME => {
             let delta = match wp {
