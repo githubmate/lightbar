@@ -17,6 +17,9 @@
 //! Unbekanntes oder Kaputtes beendet das Lesen – lieber weniger Einträge als
 //! falsche.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Storage::EnhancedStorage::PKEY_Title;
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_CUR, STREAM_SEEK_SET};
@@ -479,6 +482,63 @@ pub fn sections(ids: &[String], presenting: bool) -> Vec<Section> {
     arrange(custom, pinned, recent, frequent, limit, presenting)
 }
 
+/// Wessen Sprungliste: ausdrückliche AUMID, exe-Pfade, Präsentationsmodus.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct Request {
+    pub aumid: Option<String>,
+    pub exes: Vec<String>,
+    pub presenting: bool,
+}
+
+struct Jobs {
+    /// Letzter Stand je App; gilt als Ersatz, wenn das Lesen zu lange dauert.
+    done: crate::util::Lru<Request, Arc<Vec<Section>>>,
+    running: std::collections::HashSet<Request>,
+}
+static JOBS: std::sync::Mutex<Option<Jobs>> = std::sync::Mutex::new(None);
+static JOB_DONE: std::sync::Condvar = std::sync::Condvar::new();
+
+/// So lange darf das Menü auf die Sprungliste warten: kurz, wenn ein früherer
+/// Stand da ist, sonst etwas länger. Danach geht es ohne (neue) Einträge auf.
+const WAIT_STALE: Duration = Duration::from_millis(80);
+const WAIT_FIRST: Duration = Duration::from_millis(250);
+
+/// Sprungliste im Hintergrund lesen (Shell-Elemente, evtl. auf langsamen
+/// Laufwerken). Läuft für dieselbe App schon ein Auftrag, genügt der – ein
+/// hängendes Netzlaufwerk belegt so höchstens einen Thread je App.
+pub fn prepare(req: &Request) {
+    let Ok(mut g) = JOBS.lock() else { return };
+    let jobs = g.get_or_insert_with(|| Jobs { done: crate::util::Lru::new(CACHE_MAX), running: Default::default() });
+    if !jobs.running.insert(req.clone()) {
+        return;
+    }
+    let r = req.clone();
+    let spawned = std::thread::Builder::new().name("jumplist".into()).spawn(move || {
+        let _com = crate::util::ComGuard::sta();
+        let ids = app_ids(r.aumid.as_deref(), &r.exes, crate::apps::app_id_for_exe_wait);
+        let found = Arc::new(sections(&ids, r.presenting));
+        if let Ok(mut g) = JOBS.lock() {
+            if let Some(jobs) = g.as_mut() {
+                jobs.running.remove(&r);
+                jobs.done.insert(r, found);
+            }
+        }
+        JOB_DONE.notify_all();
+    });
+    if spawned.is_err() {
+        jobs.running.remove(req);
+    }
+}
+
+/// Abschnitte für das Rechtsklick-Menü, mit begrenzter Wartezeit.
+pub fn sections_soon(req: &Request) -> Arc<Vec<Section>> {
+    prepare(req);
+    let Ok(mut g) = JOBS.lock() else { return Default::default() };
+    let limit = if g.as_mut().is_some_and(|j| j.done.get(req).is_some()) { WAIT_STALE } else { WAIT_FIRST };
+    let Ok((mut g, _)) = JOB_DONE.wait_timeout_while(g, limit, |j| j.as_ref().is_some_and(|j| j.running.contains(req))) else { return Default::default() };
+    g.as_mut().and_then(|j| j.done.get(req).cloned()).unwrap_or_default()
+}
+
 /// Diagnose für `--jumplist-test`: nur Kennungs-Art, Abschnittsnamen, Anzahlen
 /// und Zeiten – keine Dateinamen.
 pub fn diagnose(arg: Option<&str>) -> String {
@@ -625,6 +685,42 @@ mod tests {
         let cats = vec![Category { name: "X".into(), entries: vec![e("a")], known: None }, Category { name: String::new(), entries: vec![e("t")], known: None }];
         let s = arrange(Some(cats), vec![d("p")], vec![d("r")], vec![], 10, true);
         assert_eq!(names(&s), ["Tasks1"]);
+    }
+
+    fn request(name: &str) -> Request {
+        Request { aumid: Some(format!("Lightbar.Test.{name}")), exes: vec![], presenting: false }
+    }
+
+    /// Hängt das Lesen (z. B. Netzlaufwerk), geht das Menü trotzdem auf: mit
+    /// dem letzten Stand, ohne einen solchen leer.
+    #[test]
+    fn stuck_read_does_not_hold_the_menu() {
+        let (known, unknown) = (request("StuckKnown"), request("StuckUnknown"));
+        prepare(&request("Init"));
+        {
+            let mut g = JOBS.lock().unwrap();
+            let j = g.as_mut().unwrap();
+            j.running.insert(known.clone());
+            j.running.insert(unknown.clone());
+            j.done.insert(known.clone(), Arc::new(vec![Section::Tasks(vec![e("alt")])]));
+        }
+        let t = std::time::Instant::now();
+        assert_eq!(names(&sections_soon(&known)), ["Tasks1"]);
+        assert!(sections_soon(&unknown).is_empty());
+        let took = t.elapsed();
+        assert!(took >= WAIT_STALE + WAIT_FIRST && took < Duration::from_secs(3), "{took:?}");
+    }
+
+    /// Ein fertiger Auftrag gibt die App wieder frei, der nächste Klick liest neu.
+    #[test]
+    fn finished_read_is_kept_and_released() {
+        let r = request("Finished");
+        prepare(&r);
+        let g = JOBS.lock().unwrap();
+        let (mut g, _) = JOB_DONE.wait_timeout_while(g, Duration::from_secs(60), |j| j.as_ref().unwrap().running.contains(&r)).unwrap();
+        let j = g.as_mut().unwrap();
+        assert!(!j.running.contains(&r));
+        assert!(j.done.get(&r).is_some_and(|s| s.is_empty()));
     }
 
     #[test]

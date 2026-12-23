@@ -183,8 +183,6 @@ struct State {
     /// Strg+A: ganze Suche markiert – Tippen oder Einfügen ersetzt sie.
     select_all: bool,
     results: Vec<Row>,
-    /// exe (normalisiert) → App-Kennung im Katalog; für Sprunglisten, lazy gebaut.
-    exe_ids: Option<HashMap<String, String>>,
     /// Treffer aus dem Windows-Suchindex für `files_for`.
     files: Vec<Entry>,
     files_for: String,
@@ -250,7 +248,6 @@ impl State {
             query: String::new(),
             select_all: false,
             results: Vec::new(),
-            exe_ids: None,
             files: Vec::new(),
             files_for: String::new(),
             files_gen: 0,
@@ -622,28 +619,8 @@ fn rebuild(st: &mut State) {
         }));
     }
     st.all_rows = rows;
-    st.exe_ids = None;
     st.app_keys.clear();
     st.pin_idx = st.pins.iter().filter_map(|id| st.apps.iter().position(|a| &a.id == id)).collect();
-}
-
-/// App-Kennung (AppsFolder-ID) zu einer exe – unter dieser ID führt Windows
-/// die Sprungliste von Desktop-Apps ohne eigene AppUserModelID.
-pub fn app_id_for_exe(exe: &str) -> Option<String> {
-    let want = crate::bar::normalize_exe(exe);
-    with(|st| {
-        if st.exe_ids.is_none() {
-            let to_map = |apps: &[App]| -> HashMap<String, String> {
-                apps.iter().filter_map(|a| unsafe { apps::target_path(a) }.map(|t| (crate::bar::normalize_exe(&t), a.id.clone()))).collect()
-            };
-            // Startmenü nicht geladen: Katalog nur für die Zuordnung lesen und
-            // gleich wieder freigeben – die Zuordnung (nur Text) bleibt.
-            let map = if st.catalog { to_map(&st.apps) } else { to_map(&apps::enumerate()) };
-            st.exe_ids = Some(map);
-        }
-        st.exe_ids.as_ref()?.get(&want).cloned()
-    })
-    .flatten()
 }
 
 /// Trefferqualität eines Textes (klein geschrieben) für die Anfrage `q`
@@ -1223,12 +1200,11 @@ unsafe fn ensure_catalog(st: &mut State) {
 }
 
 /// Katalog und App-Icons freigeben, solange das Startmenü zu ist. Angeheftete
-/// Apps, Startzähler und die exe-Zuordnung (nur Text) bleiben.
+/// Apps und Startzähler bleiben (die exe-Zuordnung liegt in `apps`).
 unsafe fn release_catalog(st: &mut State) {
     if !st.catalog {
         return;
     }
-    let exe_ids = st.exe_ids.take();
     st.apps = Vec::new();
     st.all_rows = Vec::new();
     st.results = Vec::new();
@@ -1237,7 +1213,6 @@ unsafe fn release_catalog(st: &mut State) {
     st.hits = Vec::new();
     st.nodes = Vec::new();
     purge_icons(st, true);
-    st.exe_ids = exe_ids;
     st.catalog = false;
 }
 
@@ -1329,7 +1304,7 @@ unsafe fn check_catalog(hwnd: HWND) -> bool {
     let Some(sig) = with(|st| {
         if !st.catalog {
             // Nichts zu vergleichen; nur die exe-Zuordnung neu bauen lassen.
-            st.exe_ids = None;
+            apps::refresh_exe_ids();
             return Some(None);
         }
         if std::mem::replace(&mut st.checking, true) {
@@ -1355,9 +1330,10 @@ unsafe fn check_catalog(hwnd: HWND) -> bool {
 unsafe fn reload(hwnd: HWND) {
     // Nicht geladen: beim nächsten Öffnen wird ohnehin frisch gelesen.
     if !with(|st| st.catalog).unwrap_or(false) {
-        with(|st| st.exe_ids = None);
+        apps::refresh_exe_ids();
         return;
     }
+    apps::refresh_exe_ids();
     let apps = apps::enumerate();
     with(|st| {
         st.loaded_at = Instant::now();
@@ -2758,6 +2734,8 @@ pub unsafe fn create(inst: HINSTANCE) {
     STATE.with(|s| *s.borrow_mut() = Some(st));
     HWND_START.store(hwnd, Ordering::Relaxed);
     watch_start_folders(hwnd);
+    // Zuordnung exe → App-Kennung vorab im Hintergrund, nicht erst beim Rechtsklick.
+    apps::refresh_exe_ids();
 }
 
 #[cfg(test)]

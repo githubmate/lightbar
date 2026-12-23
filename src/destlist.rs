@@ -574,10 +574,7 @@ pub fn default_app_id(exe: &str) -> Option<String> {
     let lower = exe.to_lowercase();
     let mut best: Option<(usize, String)> = None;
     for id in folders {
-        let Ok(p) = (unsafe { SHGetKnownFolderPath(&id, KNOWN_FOLDER_FLAG(0), None) }) else { continue };
-        let path = unsafe { p.to_string() }.ok();
-        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _)) };
-        let Some(path) = path else { continue };
+        let Some(path) = crate::util::known_folder(&id) else { continue };
         let prefix = path.trim_end_matches('\\').to_lowercase() + "\\";
         if lower.starts_with(&prefix) && best.as_ref().is_none_or(|(n, _)| prefix.len() > *n) {
             best = Some((prefix.len(), format!("{}\\{}", guid_string(&id), &exe[prefix.len()..])));

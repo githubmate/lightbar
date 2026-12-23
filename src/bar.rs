@@ -1368,7 +1368,7 @@ unsafe fn refresh_inner(hwnd: HWND, refetch: Option<HWND>) {
                 && g.2
                 && g.1.as_deref().is_some_and(|e| normalize_exe(e) == pin_exe)
                 && g.0.strip_prefix("aumid:").is_some_and(|id| {
-                    crate::jumplist::app_ids(None, &[pin_exe.to_string()], crate::start::app_id_for_exe).iter().any(|x| x.eq_ignore_ascii_case(id))
+                    crate::jumplist::app_ids(None, &[pin_exe.to_string()], crate::apps::app_id_for_exe).iter().any(|x| x.eq_ignore_ascii_case(id))
                 })
         });
     }
@@ -1578,12 +1578,11 @@ unsafe fn activate_for_files(id: &str, files: &[String]) {
     }
 }
 
-/// Kennungen, unter denen Windows die Sprunglisten einer Gruppe ablegt:
-/// ausdrückliche AppUserModelID (Fenster bzw. Anheft-Eintrag), sonst aus der
-/// exe abgeleitet (Explorer, App-Katalog inkl. Squirrel-Update.exe,
-/// Standard-Kennung aus dem Pfad). Bei laufenden Fenstern zählt auch der
-/// echte exe-Pfad (bei Squirrel-Apps mit Versionsordner).
-unsafe fn app_ids_of(g: &Group) -> Vec<String> {
+/// Wessen Sprungliste zu einer Gruppe gehört: ausdrückliche AppUserModelID
+/// (Fenster bzw. Anheft-Eintrag), sonst die exe-Pfade – bei laufenden Fenstern
+/// zählt auch der echte Pfad (bei Squirrel-Apps mit Versionsordner). Die
+/// Kennungen daraus bildet `jumplist` im Hintergrund.
+unsafe fn jump_request(g: &Group) -> crate::jumplist::Request {
     let aumid = g.key.strip_prefix("aumid:");
     let mut exes: Vec<String> = Vec::new();
     if aumid.is_none() {
@@ -1591,7 +1590,12 @@ unsafe fn app_ids_of(g: &Group) -> Vec<String> {
         exes.extend(g.exe.clone());
         exes.dedup();
     }
-    crate::jumplist::app_ids(aumid, &exes, crate::start::app_id_for_exe)
+    crate::jumplist::Request { aumid: aumid.map(String::from), exes, presenting: crate::settings::get().presentation }
+}
+
+/// Fensterliste demnächst neu einlesen (aus jedem Thread).
+pub fn refresh_later() {
+    unsafe { PostMessageW(self::hwnd(), WM_BAR_EVENT, 0, 0) };
 }
 
 /// Was hinter einem Sprunglisten-Eintrag im Menü steckt.
@@ -1745,7 +1749,7 @@ unsafe fn task_menu(hwnd: HWND, g: Group) {
     // Sprungliste wie bei Windows: Angeheftet, Kategorien der App (Zuletzt
     // verwendet/Häufig/eigene), Aufgaben. Im Präsentationsmodus nur Aufgaben –
     // der Rest enthält oft Persönliches.
-    let sections = crate::jumplist::sections(&app_ids_of(&g), crate::settings::get().presentation);
+    let sections = crate::jumplist::sections_soon(&jump_request(&g));
     let actions = jump_actions(&sections);
     let labels: Vec<String> = actions.iter().map(|(_, l)| l.clone()).collect();
     let mut items = Vec::new();
@@ -5849,6 +5853,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     tray::hover(i, pt);
                 }
                 crate::tooltip::hide();
+                // Sprungliste schon beim Darüberfahren lesen: Der Rechtsklick
+                // findet sie dann fertig vor.
+                if let Hit::Task(i) = h {
+                    if let Some(g) = with(|s| s.groups.get(i).cloned()).flatten() {
+                        crate::jumplist::prepare(&jump_request(&g));
+                    }
+                }
                 let window = window_at(h);
                 if window.is_some() && crate::preview::visible() {
                     // Zwischen Buttons wandert die Vorschau sofort mit.
@@ -6041,6 +6052,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_RBUTTONUP => {
+            menus::clicked();
             let (x, y) = xy(lp);
             match hit_at(hwnd, x, y) {
                 Hit::Start => menus::winx(hwnd),
@@ -6059,6 +6071,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::Usage => usage_menu(hwnd),
                 Hit::Desktop | Hit::TaskMgr | Hit::Search | Hit::TaskView | Hit::None => bar_menu(hwnd),
             }
+            menus::click_done();
             InvalidateRect(hwnd, null(), 0);
             0
         }

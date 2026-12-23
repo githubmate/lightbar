@@ -439,6 +439,19 @@ impl Drop for ComGuard {
     }
 }
 
+/// Pfad eines bekannten Ordners, ohne nachzusehen, ob es ihn gibt: Liegt er
+/// auf einem nicht erreichbaren Server (z. B. umgeleitete Bildschirmfotos),
+/// wartet Windows beim Prüfen rund 5 Sekunden – im UI-Thread stünde die Leiste.
+pub fn known_folder(id: &windows::core::GUID) -> Option<String> {
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DONT_VERIFY};
+    unsafe {
+        let p = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+        let s = p.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
+        s.filter(|s| !s.is_empty())
+    }
+}
+
 /// Doppelpuffer für WM_PAINT: zeichnet in `f` auf einen Speicher-DC und blittet.
 /// `f` bekommt Client-Koordinaten und die volle Client-Größe; der Puffer ist
 /// aber nur so groß wie der ungültige Bereich (Ursprung per SetViewportOrgEx
