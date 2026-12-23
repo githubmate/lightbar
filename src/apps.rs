@@ -4,6 +4,8 @@
 
 use std::mem::{size_of, zeroed};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use windows::core::{w, Interface, HSTRING};
 use windows::Win32::Foundation::SIZE;
@@ -270,6 +272,75 @@ pub unsafe fn target_path(app: &App) -> Option<String> {
     let s = p.to_string().ok();
     CoTaskMemFree(Some(p.0 as _));
     s.filter(is_exe)
+}
+
+/// exe (normalisiert) → App-Kennung (AppsFolder-ID). Unter dieser ID führt
+/// Windows die Sprungliste von Desktop-Apps ohne eigene AppUserModelID.
+type ExeIds = std::collections::HashMap<String, String>;
+static EXE_IDS: Mutex<Option<Arc<ExeIds>>> = Mutex::new(None);
+/// Hält, wer die Zuordnung gerade baut; wer sie braucht, wartet hier.
+static EXE_IDS_BUILD: Mutex<()> = Mutex::new(());
+/// Aufträge zum Neubauen / davon erledigt (bündelt Aufträge in Schüben).
+static EXE_IDS_WANTED: AtomicU32 = AtomicU32::new(0);
+
+fn exe_ids() -> Option<Arc<ExeIds>> {
+    EXE_IDS.lock().ok()?.clone()
+}
+
+/// Ganzen Katalog lesen (dauert, je nach Zahl der Apps): nur im Hintergrund
+/// und mit COM.
+fn build_exe_ids() {
+    let map: ExeIds = enumerate().iter().filter_map(|a| unsafe { target_path(a) }.map(|t| (crate::bar::normalize_exe(&t), a.id.clone()))).collect();
+    if let Ok(mut g) = EXE_IDS.lock() {
+        // Lesen fehlgeschlagen: eine alte Zuordnung ist besser als keine.
+        if !map.is_empty() || g.is_none() {
+            *g = Some(Arc::new(map));
+        }
+    }
+}
+
+/// Zuordnung im Hintergrund (neu) bauen; bis dahin gilt die bisherige.
+pub fn refresh_exe_ids() {
+    // Läuft schon ein Auftrag, sieht er am Zähler, dass er nochmal lesen muss.
+    if EXE_IDS_WANTED.fetch_add(1, Ordering::AcqRel) > 0 {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("exe-ids".into()).spawn(|| {
+        let _com = crate::util::ComGuard::sta();
+        loop {
+            let seen = EXE_IDS_WANTED.load(Ordering::Acquire);
+            {
+                let _build = EXE_IDS_BUILD.lock();
+                build_exe_ids();
+            }
+            if EXE_IDS_WANTED.compare_exchange(seen, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                break;
+            }
+        }
+        // Anheftungen können sich jetzt Fenstern zuordnen lassen.
+        crate::bar::refresh_later();
+    });
+    if spawned.is_err() {
+        EXE_IDS_WANTED.store(0, Ordering::Release);
+    }
+}
+
+/// App-Kennung zu einer exe, ohne zu warten (UI-Thread): solange die
+/// Zuordnung noch gebaut wird, `None`.
+pub fn app_id_for_exe(exe: &str) -> Option<String> {
+    exe_ids()?.get(&crate::bar::normalize_exe(exe)).cloned()
+}
+
+/// Wie `app_id_for_exe`, wartet aber auf die Zuordnung bzw. baut sie selbst.
+/// Nur aus einem Hintergrund-Thread mit eigenem COM-Apartment.
+pub fn app_id_for_exe_wait(exe: &str) -> Option<String> {
+    if exe_ids().is_none() {
+        let _build = EXE_IDS_BUILD.lock();
+        if exe_ids().is_none() {
+            build_exe_ids();
+        }
+    }
+    app_id_for_exe(exe)
 }
 
 /// Dateien und Ordner aus dem Windows-Suchindex – derselbe Weg wie die

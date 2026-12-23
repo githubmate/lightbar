@@ -99,9 +99,37 @@ pub unsafe fn popup_at(owner: HWND, items: &[Item], x: i32, y: i32) -> usize {
     track(owner, menu, POINT { x, y }, TPM_TOPALIGN | TPM_LEFTALIGN)
 }
 
+thread_local! {
+    /// Letzter Rechtsklick: Wartezeit in der Nachrichtenschlange (ms), Beginn der Bearbeitung.
+    static CLICKED: std::cell::Cell<Option<(u32, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Ab dieser Zeit vom Klick bis zum Menü steht es im Protokoll.
+const SLOW_MS: u32 = 150;
+
+/// Rechtsklick kommt an: Zeitmessung bis zum Menü beginnt.
+pub unsafe fn clicked() {
+    let waited = windows_sys::Win32::System::SystemInformation::GetTickCount().wrapping_sub(GetMessageTime() as u32);
+    CLICKED.with(|c| c.set(Some((waited, std::time::Instant::now()))));
+}
+
+/// Klick fertig bearbeitet; ohne eigenes Menü (Tray-Icons) verfällt die Messung.
+pub fn click_done() {
+    CLICKED.with(|c| c.set(None));
+}
+
 unsafe fn track(owner: HWND, menu: HMENU, pt: POINT, align: u32) -> usize {
+    let ms = |t: std::time::Instant| t.elapsed().as_millis() as u32;
+    let click = CLICKED.with(|c| c.take()).map(|(waited, t)| (waited, ms(t)));
+    let front = std::time::Instant::now();
     // Ohne Vordergrund schließt das Menü bei Klick daneben nicht.
     force_foreground(owner);
+    if let Some((waited, built)) = click {
+        let front = ms(front);
+        if waited.saturating_add(built).saturating_add(front) >= SLOW_MS {
+            log(&format!("Menü langsam: {waited} ms auf die Leiste gewartet, {built} ms Einträge, {front} ms Vordergrund"));
+        }
+    }
     MENU_OPEN.store(true, Ordering::Relaxed);
     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | align, pt.x, pt.y, 0, owner, null());
     MENU_OPEN.store(false, Ordering::Relaxed);
