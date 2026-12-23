@@ -48,6 +48,12 @@ pub enum Named {
     ZonePrev,
     ZoneNext,
     Fullscreen,
+    Files,
+    Run,
+    Project,
+    Cast,
+    Settings,
+    Screenshot,
 }
 
 /// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
@@ -78,6 +84,12 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("zone_prev", Named::ZonePrev, "Win+Alt+Left", "Move window to previous zone (window zones)"),
     ("zone_next", Named::ZoneNext, "Win+Alt+Right", "Move window to next zone (window zones)"),
     ("fullscreen", Named::Fullscreen, "Win+Shift+F", "Active window full screen without title bar, and back"),
+    ("file_explorer", Named::Files, "Win+E", "File Explorer (shell mode)"),
+    ("run", Named::Run, "Win+R", "Run dialog (shell mode)"),
+    ("project", Named::Project, "Win+P", "Project to a second screen (shell mode)"),
+    ("cast", Named::Cast, "Win+K", "Connect to a wireless display (shell mode)"),
+    ("settings", Named::Settings, "Win+I", "Settings (shell mode)"),
+    ("screenshot", Named::Screenshot, "Win+PrintScreen", "Save the whole screen to Pictures\\Screenshots (shell mode)"),
 ];
 
 /// (Taste, Zusatztasten) → Aktion.
@@ -109,6 +121,7 @@ const KEYS: &[(&str, u16)] = &[
     ("minus", VK_OEM_MINUS),
     ("comma", VK_OEM_COMMA),
     ("period", VK_OEM_PERIOD),
+    ("printscreen", VK_SNAPSHOT),
 ];
 
 fn key_code(name: &str) -> Option<u16> {
@@ -237,7 +250,8 @@ fn template() -> String {
     let mut s = String::from(
         "# Lightbar shortcuts. One line per action: name = Win+[Ctrl+][Shift+][Alt+]Key\n\
          # Keys: A-Z, F1-F24, Left, Right, Up, Down, Tab, Space, Enter, Esc, Home, End,\n\
-         # PageUp, PageDown, Insert, Delete, Plus, Minus, Comma, Period.\n\
+         # PageUp, PageDown, Insert, Delete, Plus, Minus, Comma, Period,\n\
+         # PrintScreen.\n\
          # \"none\" switches a shortcut off (Windows then handles the keys).\n\
          # Win+1...0 (taskbar apps) are fixed. Changes apply the next time you press Win.\n\
          # Errors are written to lightbar.log.\n\n",

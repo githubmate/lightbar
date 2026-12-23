@@ -112,6 +112,7 @@ pub fn detach_main(args: &[String]) -> i32 {
     let ok = match (args.first().map(String::as_str), args.get(1)) {
         (Some("cmd"), Some(cmd)) => unsafe { run_direct(cmd) },
         (Some("open"), Some(path)) => unsafe { open_now(path) },
+        (Some(crate::shellkeys::RUN_ARG), None) => unsafe { crate::shellkeys::run_dialog_main() },
         _ => return 2,
     };
     if ok { 0 } else { 1 }

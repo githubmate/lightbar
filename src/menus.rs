@@ -206,6 +206,7 @@ pub unsafe fn winx(owner: HWND) {
             Item::Cmd(16, "Desktop"),
         ],
     );
+    let shell = crate::shellmode::active();
     match id {
         1 => shell_open("ms-settings:appsfeatures", "", SW_SHOWNORMAL),
         2 => shell_open("ms-settings:powersleep", "", SW_SHOWNORMAL),
@@ -219,8 +220,13 @@ pub unsafe fn winx(owner: HWND) {
         10 => terminal(true),
         11 => shell_open("taskmgr.exe", "", SW_SHOWNORMAL),
         12 => shell_open("ms-settings:", "", SW_SHOWNORMAL),
+        // Ohne Ordner als Argument würde explorer.exe im Shell-Modus zur Shell.
+        13 if shell => crate::apps::launch("Microsoft.Windows.Explorer"),
         13 => shell_open("explorer.exe", "", SW_SHOWNORMAL),
         14 => crate::start::toggle(true),
+        // Simulierte Kürzel nähme ohne Explorer niemand an.
+        15 if shell => crate::shellkeys::run_dialog(),
+        16 if shell => crate::winops::toggle_desktop(),
         15 => send_keys(&[(VK_LWIN, false), (b'R' as u16, false), (b'R' as u16, true), (VK_LWIN, true)]),
         16 => send_keys(&[(VK_LWIN, false), (b'D' as u16, false), (b'D' as u16, true), (VK_LWIN, true)]),
         other => {
