@@ -1913,13 +1913,18 @@ unsafe fn bar_menu(hwnd: HWND) {
     ];
     // Willkommenstext gibt es nur im Shell-Modus (schwarzer Hintergrund ohne Explorer).
     if crate::shellmode::active() {
-        // Die Einstellungen-App startet ohne Explorer nicht, und die
+        // Ohne Store-App-Host startet die Einstellungen-App nicht, und die
         // Systemsteuerung hat keine Taskleisten-Seite: Eintrag weglassen.
-        items.retain(|it| !matches!(it, Item::Cmd(2, _)));
+        if !crate::apphost::ready() {
+            items.retain(|it| !matches!(it, Item::Cmd(2, _)));
+        }
         if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {
             items.insert(i + 1, Item::Cmd(34, t!("Willkommenstext anpassen …", "Customize welcome text…")));
             items.insert(i + 2, crate::genbg::menu(&s));
             items.insert(i + 3, Item::Sub(t!("Snips (Win+Umschalt+S)", "Snips (Win+Shift+S)"), snip_items(&s, &snip_label)));
+            if crate::apphost::available() {
+                items.insert(i + 4, Item::Check(37, t!("Store-Apps und Einstellungen", "Store apps and Settings"), s.store_apps));
+            }
         }
     }
     let id = menus::popup(hwnd, &items);
@@ -1970,6 +1975,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         34 => crate::welcome::edit(),
         35 => crate::textext::choose_snip_folder(hwnd),
         36 => crate::settings::update(|s| s.snip_folder.clear()),
+        37 => crate::apphost::toggle(),
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {

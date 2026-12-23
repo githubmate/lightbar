@@ -293,6 +293,8 @@ pub struct Settings {
     /// Ordner für Snips (Win+Shift+S im Shell-Modus); leer = Windows'
     /// Ordner „Bildschirmfotos“ (bekannter Ordner, folgt OneDrive).
     pub snip_folder: String,
+    /// Shell mode: run Windows' host for Store apps and Settings (`apphost`).
+    pub store_apps: bool,
 }
 
 /// Obergrenze für `bar_transparency`.
@@ -300,7 +302,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new() };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), store_apps: true };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -350,6 +352,7 @@ const KNOWN: &[&str] = &[
     "title_bar",
     "night_light",
     "snip_folder",
+    "store_apps",
 ];
 
 /// Nächste erlaubte Stufe der Schriftgröße (von Hand eingetragene Werte).
@@ -416,6 +419,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             "clock_bold" => s.clock_bold = on,
             "night_light" => s.night_light = on,
             "snip_folder" => s.snip_folder = v.trim().to_string(),
+            "store_apps" => s.store_apps = on,
             _ => {
                 let seen = extra.iter().any(|l| l.split_once('=').is_some_and(|(e, _)| e.trim() == k));
                 if !k.is_empty() && !KNOWN.contains(&k) && !seen {
@@ -431,7 +435,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\nnight_light={}\nsnip_folder={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\nnight_light={}\nsnip_folder={}\nstore_apps={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -467,7 +471,8 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.window_border.key(),
         s.title_bar.key(),
         b(s.night_light),
-        s.snip_folder.replace(['\r', '\n'], "")
+        s.snip_folder.replace(['\r', '\n'], ""),
+        b(s.store_apps)
     );
     for line in extra {
         text.push_str(line);
@@ -599,6 +604,14 @@ pub fn update(f: impl FnOnce(&mut Settings)) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn store_apps_defaults_on_and_round_trips() {
+        assert!(parse("").0.store_apps);
+        let (s, extra) = parse("store_apps=0\n");
+        assert!(!s.store_apps && extra.is_empty());
+        assert!(!parse(&serialize(&s, &[])).0.store_apps);
+    }
+
     #[test]
     fn snip_folder_round_trips_and_defaults_empty() {
         let (s, _) = parse("snip_folder= D:\\Snips \n");

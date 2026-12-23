@@ -438,7 +438,7 @@ pub unsafe fn explorer_tray(ours: HWND) -> HWND {
     let mut h = null_mut();
     loop {
         h = FindWindowExW(null_mut(), h, class.as_ptr(), std::ptr::null());
-        if h.is_null() || h != ours {
+        if h.is_null() || (h != ours && !crate::shellmode::host_window(h)) {
             return h;
         }
     }

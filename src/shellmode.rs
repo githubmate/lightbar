@@ -64,19 +64,30 @@ unsafe fn explorer_tray(ours: HWND) -> HWND {
     let mut h = null_mut();
     loop {
         h = FindWindowExW(null_mut(), h, class.as_ptr(), null());
-        if h.is_null() || (h != ours && !is_lightbar(h)) {
+        if h.is_null() || (h != ours && !not_explorer(h)) {
             return h;
         }
     }
 }
 
-unsafe fn is_lightbar(h: HWND) -> bool {
+/// Leiste von Lightbar oder vom Store-App-Host (`apphost`), nicht von Explorer.
+unsafe fn not_explorer(h: HWND) -> bool {
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, &mut pid);
-    pid == GetCurrentProcessId() || process_name(pid).is_some_and(|n| n == "lightbar.exe")
+    pid == GetCurrentProcessId() || process_name(pid).is_some_and(|n| n == "lightbar.exe" || n == crate::apphost::EXE)
 }
 
-unsafe fn process_name(pid: u32) -> Option<String> {
+/// Gehört das Fenster zum Store-App-Host? Nur im Shell-Modus gibt es ihn.
+pub(crate) unsafe fn host_window(h: HWND) -> bool {
+    if !active() {
+        return false;
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(h, &mut pid);
+    process_name(pid).is_some_and(|n| n == crate::apphost::EXE)
+}
+
+pub(crate) unsafe fn process_name(pid: u32) -> Option<String> {
     let proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
     if proc.is_null() {
         return None;
@@ -103,6 +114,9 @@ pub unsafe fn start_explorer(keep: bool) {
     if !explorer_tray(null_mut()).is_null() {
         return;
     }
+    // Der Store-App-Host besitzt das Shell-Fenster; Explorer würde sonst nur
+    // ein Ordnerfenster.
+    crate::apphost::stop();
     let registered = crate::shellreg::value().filter(|_| crate::shellreg::installed());
     if registered.is_some() {
         let ok = crate::shellreg::set(None);
@@ -148,25 +162,32 @@ pub unsafe fn signal_ready() {
 
 /// Läuft ein Prozess dieses Namens in unserer Sitzung?
 unsafe fn running_in_session(name: &str) -> bool {
+    !pids_in_session(name).is_empty()
+}
+
+/// Prozesse dieses Namens in unserer Sitzung.
+pub(crate) unsafe fn pids_in_session(name: &str) -> Vec<u32> {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
     use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut found = Vec::new();
     let mut mine = 0u32;
     if ProcessIdToSessionId(GetCurrentProcessId(), &mut mine) == 0 {
-        return false;
+        return found;
     }
     let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if snap == INVALID_HANDLE_VALUE {
-        return false;
+        return found;
     }
     let mut e: PROCESSENTRY32W = std::mem::zeroed();
     e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-    let mut found = false;
     let mut ok = Process32FirstW(snap, &mut e) != 0;
-    while ok && !found {
+    while ok {
         let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
         if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name) {
             let mut s = 0u32;
-            found = ProcessIdToSessionId(e.th32ProcessID, &mut s) != 0 && s == mine;
+            if ProcessIdToSessionId(e.th32ProcessID, &mut s) != 0 && s == mine {
+                found.push(e.th32ProcessID);
+            }
         }
         ok = Process32NextW(snap, &mut e) != 0;
     }
@@ -229,6 +250,8 @@ pub unsafe fn explorer_returned(ours: HWND) -> bool {
         log("Shell-Test: Explorer kommt immer wieder – Lightbar läuft neben Explorer weiter");
         ACTIVE.store(false, Ordering::Relaxed);
         crate::toasts::stop();
+        // Wartet auf das Prozessende: nicht auf dem Thread der Leiste.
+        std::thread::spawn(|| unsafe { crate::apphost::stop() });
         return false;
     }
     enter(ours)
@@ -243,6 +266,11 @@ const EXPERIENCE_HOST_EXE: &str = "ShellExperienceHost.exe";
 /// (wParam 1 = Explorer beendet). `false`: Explorer ließ sich nicht einmal
 /// bitten – dann läuft Lightbar wie gewohnt daneben.
 pub unsafe fn enter(ours: HWND) -> bool {
+    // Läuft schon: Beim Start kann Explorers "TaskbarCreated" (siehe
+    // `explorer_returned`) dem Aufruf aus `main` zuvorkommen.
+    if STOPPING.load(Ordering::Relaxed) {
+        return true;
+    }
     let ex = explorer_tray(ours);
     if ex.is_null() {
         // Neustart durch den Wächter: Explorer ist schon weg.
@@ -265,7 +293,14 @@ pub unsafe fn enter(ours: HWND) -> bool {
     let (proc, bar) = (proc as isize, ours as isize);
     std::thread::spawn(move || unsafe {
         let t = std::time::Instant::now();
-        let mut done = WaitForSingleObject(proc as HANDLE, EXIT_WAIT_MS) == WAIT_OBJECT_0;
+        // Explorer nimmt beim Beenden zurück, dass minimierte Fenster
+        // verschwinden, und kann danach noch lange hängen: bis zu seinem Ende
+        // immer wieder setzen, sonst stehen sie als Kästchen unten links.
+        let mut done = false;
+        while !done && t.elapsed().as_millis() < EXIT_WAIT_MS as u128 {
+            done = WaitForSingleObject(proc as HANDLE, 250) == WAIT_OBJECT_0;
+            crate::apphost::hide_minimized();
+        }
         // Explorer hängt (z. B. an einem offenen Fehlerdialog) und endet nicht
         // regulär: im Testmodus erzwingen, mit Exit-Code 0, damit Winlogon ihn
         // nicht als abgestürzt neu startet. Lightbars Ende startet ihn wieder.
@@ -277,6 +312,13 @@ pub unsafe fn enter(ours: HWND) -> bool {
         CloseHandle(proc as HANDLE);
         log(&format!("Shell-Test: Explorer beendet: {done} (nach {} ms)", t.elapsed().as_millis()));
         PostMessageW(bar as HWND, crate::bar::WM_BAR_SHELL_STOPPED, done as usize, 0);
+        // Windows ordnet die minimierten Fenster womöglich erst danach an.
+        for pause in [1, 3] {
+            std::thread::sleep(std::time::Duration::from_secs(pause));
+            if active() {
+                crate::apphost::hide_minimized();
+            }
+        }
     });
     true
 }
@@ -295,6 +337,9 @@ pub unsafe fn on_stopped(ours: HWND, done: bool) -> bool {
 }
 
 unsafe fn finish_enter() {
+    crate::apphost::hide_minimized();
+    // Store-Apps und Einstellungen: Windows' eigener Host statt Explorer.
+    crate::apphost::start();
     // Ohne Explorer zeichnet Windows keine Toasts: Lightbar übernimmt das.
     crate::toasts::start(windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null()));
     // Ob Windows' eigener Toast-Host noch läuft (nur zur Information: Starten

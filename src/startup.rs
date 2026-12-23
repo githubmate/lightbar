@@ -6,7 +6,7 @@
 //! `Policies\Explorer\Run`-Einträge, `RunOnce` des Benutzers (Eintrag wird vor
 //! dem Start gelöscht) und die beiden Autostart-Ordner. In den Einstellungen
 //! (Apps → Autostart) abgeschaltete Einträge bleiben aus. Store-Apps mit
-//! Autostart-Aufgabe brauchen Explorer und starten nicht.
+//! Autostart-Aufgabe startet Lightbar nicht.
 //!
 //! Protokolliert werden nur Anzahlen, keine Programmnamen oder Pfade.
 
@@ -177,7 +177,8 @@ unsafe fn run_all() {
     // RunOnce des Benutzers: wie Explorer vor dem Start löschen (Name mit „!“:
     // erst nach erfolgreichem Start).
     let mut key: HKEY = null_mut();
-    if RegOpenKeyExW(HKEY_CURRENT_USER, w16(RUN_ONCE).as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut key) == ERROR_SUCCESS {
+    // Mit Store-App-Host führt dieser sie aus (`apphost`), sonst liefen sie doppelt.
+    if !crate::apphost::runs_run_once() && RegOpenKeyExW(HKEY_CURRENT_USER, w16(RUN_ONCE).as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut key) == ERROR_SUCCESS {
         for (name, data) in values(HKEY_CURRENT_USER, RUN_ONCE) {
             let cmd = utf16_string(&data);
             let after = name.starts_with('!');

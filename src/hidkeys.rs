@@ -44,6 +44,12 @@ const VOLUME_WAIT_MS: u32 = 150;
 /// Timer-Kennung an der Leiste (deren eigene liegen darunter).
 const TIMER_VOLUME: usize = 60;
 const TIMER_SETTLE: usize = 61;
+const TIMER_WHO: usize = 62;
+const TIMER_SHOW: usize = 63;
+/// So spät nach der letzten Taste steht Windows' eigener Schritt sicher fest.
+const SHOW_MS: u32 = 250;
+/// So lange hat Windows (Store-App-Host) Zeit, die Helligkeit selbst zu ändern.
+const WHO_MS: u32 = 300;
 /// So lange nach dem letzten Helligkeitsschritt wird das Ergebnis geprüft.
 const SETTLE_MS: u32 = 300;
 /// Folgt ein Schritt so schnell, zählt unser letzter Zielwert statt des
@@ -58,6 +64,11 @@ static LOGGED: AtomicU32 = AtomicU32::new(0);
 thread_local! {
     /// Letzter gesetzter Helligkeitswert und wann.
     static LAST: Cell<Option<(i32, Instant)>> = const { Cell::new(None) };
+    /// Mit Store-App-Host (`apphost`): Ändert Windows die Helligkeit selbst?
+    /// `None` = noch nicht beobachtet.
+    static WINDOWS_STEPS: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Beobachtung läuft: Wert vor der ersten Taste und Summe der Schritte.
+    static WATCHED: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// Lautstärke-Schritte, die noch auf ihren Tastencode warten (letzter Befehl, Anzahl).
     static PENDING: Cell<(usize, u32)> = const { Cell::new((0, 0)) };
 }
@@ -223,7 +234,64 @@ unsafe extern "system" fn volume_due(bar: HWND, _: u32, id: usize, _: u32) {
     }
 }
 
+/// Helligkeitstaste. Mit laufendem Store-App-Host kann Windows sie selbst
+/// bedienen (Log vom Testgerät: 70 statt der gesetzten 60) – beide zusammen
+/// verstellten sie doppelt. Deshalb beim ersten Mal nur zusehen: Ändert sich
+/// der Wert von allein, bleibt es Windows' Aufgabe, sonst ist es unsere.
 unsafe fn brightness(bar: HWND, usage: u16, delta: i32) {
+    if !crate::apphost::ready() {
+        return step(bar, usage, delta);
+    }
+    match WINDOWS_STEPS.get() {
+        // Windows stellt, zeigt ohne Explorer aber keine Anzeige: die kommt von
+        // hier, sofort und noch einmal mit dem endgültigen Wert.
+        Some(true) => {
+            show_level();
+            SetTimer(bar, TIMER_SHOW, SHOW_MS, Some(show_due));
+        }
+        Some(false) => step(bar, usage, delta),
+        None => {
+            let before = match WATCHED.get() {
+                Some((level, sum)) => Some((level, sum + delta)),
+                None => Lcd::open().and_then(|lcd| lcd.get()).ok().map(|level| (level, delta)),
+            };
+            WATCHED.set(before);
+            SetTimer(bar, TIMER_WHO, WHO_MS, Some(who_steps));
+        }
+    }
+}
+
+/// Aktuelle Helligkeit kurz anzeigen, ohne sie zu ändern.
+unsafe fn show_level() {
+    if let Ok(v) = Lcd::open().and_then(|lcd| lcd.get()) {
+        crate::taskview::osd_text(tf!("Helligkeit {} %", "Brightness {} %", v));
+    }
+}
+
+unsafe extern "system" fn show_due(bar: HWND, _: u32, id: usize, _: u32) {
+    KillTimer(bar, id);
+    show_level();
+}
+
+unsafe extern "system" fn who_steps(bar: HWND, _: u32, id: usize, _: u32) {
+    KillTimer(bar, id);
+    let Some((before, sum)) = WATCHED.take() else { return };
+    let Ok(now) = Lcd::open().and_then(|lcd| lcd.get()) else { return };
+    // Am Anschlag ändert sich nichts, egal wer zuständig ist: nichts daraus schließen.
+    if now == before && stepped(before, None, sum) == before {
+        return;
+    }
+    WINDOWS_STEPS.set(Some(now != before));
+    log(&format!("Helligkeit mit Store-App-Host: {before} → {now}, Windows stellt selbst: {}", now != before));
+    if now != before {
+        show_level();
+        SetTimer(bar, TIMER_SHOW, SHOW_MS, Some(show_due));
+    } else {
+        step(bar, if sum > 0 { 0x6F } else { 0x70 }, sum);
+    }
+}
+
+unsafe fn step(bar: HWND, usage: u16, delta: i32) {
     let t = Instant::now();
     let base = LAST.get().filter(|(_, at)| at.elapsed().as_millis() < FADE_MS).map(|(v, _)| v);
     let result = Lcd::open().and_then(|lcd| {

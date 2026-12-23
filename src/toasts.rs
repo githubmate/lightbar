@@ -32,6 +32,8 @@ use crate::util::*;
 
 /// Neue Toasts liegen in `INBOX` (vom Beobachter-Thread an das Fenster).
 const WM_TOAST_NEW: u32 = WM_APP + 1;
+/// wParam von WM_TOAST_NEW: nur in die Liste, kein Popup.
+const LIST_ONLY: usize = 2;
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 6000;
 /// Nachsehen, ob die Datenbank sich geändert hat (siehe Beobachter).
@@ -345,7 +347,28 @@ pub unsafe fn start(inst: HINSTANCE) {
             }
             last = max;
             if !new.is_empty() {
-                deliver(named(new));
+                let new = named(new);
+                // Zeichnet Windows den Toast selbst (nur mit Store-App-Host
+                // möglich), kommt er nur in die Liste. Sein Banner braucht einen
+                // Moment, bis es zu sehen ist.
+                let mut native = false;
+                if crate::apphost::ready() {
+                    for _ in 0..6 {
+                        native = crate::apphost::windows_shows_toast();
+                        if native || WaitForSingleObject(stop, 250) == WAIT_OBJECT_0 {
+                            break;
+                        }
+                    }
+                    log(&format!("Toasts: Windows zeigt selbst: {native}"));
+                }
+                if native {
+                    if let Ok(mut inbox) = INBOX.lock() {
+                        inbox.extend(new);
+                    }
+                    PostMessageW(hwnd as HWND, WM_TOAST_NEW, LIST_ONLY, 0);
+                } else {
+                    deliver(new);
+                }
             }
         }
         FindCloseChangeNotification(change);
@@ -633,8 +656,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TOAST_NEW => {
             let new = INBOX.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
-            let quiet = fullscreen();
-            if quiet {
+            let full = fullscreen();
+            let quiet = full || wp == LIST_ONLY;
+            if full {
                 log("Toasts: Vollbild im Vordergrund – kein Popup");
             }
             let idle = UI.with(|u| {
