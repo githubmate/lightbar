@@ -250,7 +250,8 @@ pub unsafe fn explorer_returned(ours: HWND) -> bool {
         log("Shell-Test: Explorer kommt immer wieder – Lightbar läuft neben Explorer weiter");
         ACTIVE.store(false, Ordering::Relaxed);
         crate::toasts::stop();
-        crate::apphost::stop();
+        // Wartet auf das Prozessende: nicht auf dem Thread der Leiste.
+        std::thread::spawn(|| unsafe { crate::apphost::stop() });
         return false;
     }
     enter(ours)

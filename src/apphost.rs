@@ -11,6 +11,15 @@
 //! host is missing, fails to start or ends, Lightbar falls back to what it did
 //! before (app execution aliases, Control Panel). Switch: bar menu, or
 //! `store_apps=0` in settings.txt.
+//!
+//! At its start the host would also run the startup apps (Run keys and Store
+//! apps' startup tasks), once per session. Lightbar already does that
+//! (`startup`), so it first sets the marker by which the host sees that they
+//! have run. The user's RunOnce entries ignore the marker; those are left to
+//! the host (`runs_run_once`). Found by reading ShellAppRuntime.exe
+//! 10.0.26100.10248 with Microsoft's public symbols.
+//!
+//! Lightbar must never call `SetShellWindow` itself: the host fails then.
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,6 +49,33 @@ fn path() -> std::path::PathBuf {
 /// Part of Windows 11; older versions don't have it.
 pub fn available() -> bool {
     path().exists()
+}
+
+/// Will the host run the user's RunOnce entries at sign-in?
+pub fn runs_run_once() -> bool {
+    crate::settings::get().store_apps && available()
+}
+
+/// Registry key whose existence says "startup apps have run in this session".
+fn marker(session: u32) -> String {
+    format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\{session}\RunStuffHasBeenRun")
+}
+
+/// Set the marker. Volatile, like Windows' own: gone after sign-out.
+unsafe fn mark_startup_done() -> bool {
+    use windows_sys::Win32::System::Registry::*;
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let mut session = 0u32;
+    if ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0 {
+        return false;
+    }
+    let mut key: HKEY = null_mut();
+    let path = crate::util::w16(&marker(session));
+    if RegCreateKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, std::ptr::null(), REG_OPTION_VOLATILE, KEY_READ, std::ptr::null(), &mut key, null_mut()) != ERROR_SUCCESS {
+        return false;
+    }
+    RegCloseKey(key);
+    true
 }
 
 /// Pid of the host if it owns the shell window, else 0.
@@ -81,6 +117,11 @@ pub unsafe fn start() {
         log("Store-App-Host: ShellAppRuntime.exe fehlt (Windows 11 nötig)");
         return;
     }
+    // Without the marker every startup app would run twice: better no host.
+    if !mark_startup_done() {
+        log("Store-App-Host: Autostart-Merker nicht setzbar – nicht gestartet");
+        return;
+    }
     if STARTING.swap(true, Ordering::AcqRel) {
         return;
     }
@@ -112,9 +153,15 @@ pub unsafe fn stop() {
             log(&format!("Store-App-Host: nicht zu beenden (Fehler {})", GetLastError()));
             continue;
         }
+        // WM_QUIT to its shell window ends the host in an orderly way.
+        if owner() == *pid && PostMessageW(GetShellWindow(), WM_QUIT, 0, 0) != 0 && WaitForSingleObject(proc, EXIT_WAIT_MS) == WAIT_OBJECT_0 {
+            CloseHandle(proc);
+            log("Store-App-Host regulär beendet");
+            continue;
+        }
         let ended = TerminateProcess(proc, 0) != 0 && WaitForSingleObject(proc, EXIT_WAIT_MS) == WAIT_OBJECT_0;
         CloseHandle(proc);
-        log(&format!("Store-App-Host beendet: {ended}"));
+        log(&format!("Store-App-Host beendet (erzwungen): {ended}"));
     }
     HOST_PID.store(0, Ordering::Relaxed);
 }
@@ -182,6 +229,11 @@ pub unsafe fn hide_minimized() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_is_per_session() {
+        assert_eq!(marker(12), r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo\12\RunStuffHasBeenRun");
+    }
 
     #[test]
     fn host_path_matches_process_name() {
