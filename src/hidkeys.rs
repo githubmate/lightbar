@@ -35,6 +35,8 @@ use crate::util::{log, w16};
 const PAGE_CONSUMER: u16 = 0x0C;
 const USAGE_CONSUMER_CONTROL: u16 = 0x01;
 
+/// DISPLAYPOLICY_BOTH (fehlt in windows-sys).
+const POLICY_BOTH: u8 = 3;
 /// Helligkeitsschritt in Prozentpunkten.
 const STEP: i32 = 5;
 /// So lange darf der Tastencode zu einer Lautstärke-Taste auf sich warten lassen.
@@ -99,7 +101,7 @@ fn level(b: &DISPLAY_BRIGHTNESS) -> i32 {
 /// ändert aber nichts.
 fn both(value: i32) -> DISPLAY_BRIGHTNESS {
     let v = value.clamp(0, 100) as u8;
-    DISPLAY_BRIGHTNESS { ucDisplayPolicy: DISPLAYPOLICY_BOTH as u8, ucACBrightness: v, ucDCBrightness: v }
+    DISPLAY_BRIGHTNESS { ucDisplayPolicy: POLICY_BOTH, ucACBrightness: v, ucDCBrightness: v }
 }
 
 fn stepped(now: i32, base: Option<i32>, delta: i32) -> i32 {
