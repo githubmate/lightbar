@@ -41,6 +41,7 @@ mod shellmode;
 mod shellreg;
 mod shortcuts;
 mod startup;
+mod storetasks;
 mod start;
 mod taskband;
 mod status;

@@ -97,6 +97,8 @@ features = [
     "Win32_System_SystemServices",
     "Win32_System_SystemInformation",
     "Win32_System_Variant",
+    # Startup tasks of Store apps (storetasks.rs).
+    "Win32_System_WinRT",
 ]
 
 [profile.release]
