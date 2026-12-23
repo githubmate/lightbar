@@ -523,7 +523,19 @@ pub fn settings_fallback(uri: &str) -> (&'static str, &'static str) {
 
 unsafe fn shell_exec_show(verb: &str, target: &str, args: &str, show: i32) -> bool {
     // Einstellungsseiten im Shell-Modus über die Systemsteuerung (s. o.).
-    if target.to_ascii_lowercase().starts_with("ms-settings") && crate::shellmode::active() && crate::tray::explorer_tray(crate::bar::hwnd()).is_null() {
+    let settings = target.to_ascii_lowercase().starts_with("ms-settings") && crate::shellmode::active();
+    if settings && crate::apphost::ready() {
+        // Mit Store-App-Host öffnet Windows die Seite selbst.
+        let (t, v) = (w16(target), w16(verb));
+        crate::apphost::in_background(move || {
+            let r = ShellExecuteW(null_mut(), v.as_ptr(), t.as_ptr(), std::ptr::null(), std::ptr::null(), show);
+            if r as isize <= 32 {
+                log(&format!("Einstellungsseite nicht geöffnet (Fehler {})", r as isize));
+            }
+        });
+        return true;
+    }
+    if settings && crate::tray::explorer_tray(crate::bar::hwnd()).is_null() {
         let (exe, a) = settings_fallback(target);
         log(&format!("{target}: Einstellungen-App läuft ohne Explorer nicht, öffne {exe} {a}"));
         return shell_exec_show(verb, exe, a, show);

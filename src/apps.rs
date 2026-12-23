@@ -106,6 +106,21 @@ unsafe fn display(item: &IShellItem, kind: SIGDN) -> Option<String> {
 ///   ihren Pfad (`{Known-Folder-GUID}\pfad\app.exe`),
 /// - erst danach die alten Wege als Rückfallebene.
 pub fn launch(id: &str) {
+    // Shell-Modus mit Store-App-Host: aktivieren wie mit Explorer; scheitert
+    // das, bleiben die Wege ohne ihn.
+    if id.contains('!') && crate::apphost::ready() {
+        let id = id.to_string();
+        crate::apphost::in_background(move || {
+            if !unsafe { activate(&id) } {
+                launch_direct(&id);
+            }
+        });
+        return;
+    }
+    launch_direct(id);
+}
+
+fn launch_direct(id: &str) {
     unsafe {
         // Der Aktivierungsdienst läuft in Explorer: ohne ihn blockiert der
         // Aufruf ~45 s und scheitert dann (0x80040900) – im Shell-Test gar nicht erst.

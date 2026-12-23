@@ -83,7 +83,7 @@ unsafe fn explorer_bars() -> Vec<HWND> {
             if h.is_null() {
                 break;
             }
-            if !is_ours(h) {
+            if !is_ours(h) && !crate::shellmode::host_window(h) {
                 out.push(h);
             }
         }

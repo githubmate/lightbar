@@ -11,6 +11,7 @@ mod ai;
 mod ai_tools;
 mod anim;
 mod appbars;
+mod apphost;
 mod apps;
 mod audio;
 mod awake;
