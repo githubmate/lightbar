@@ -126,6 +126,10 @@ fn parse(manifest: &str, app_id: &str) -> Option<AppInfo> {
                 let trust = attr(tag, "uap10:TrustLevel").unwrap_or("");
                 let desktop = entry.eq_ignore_ascii_case("Windows.FullTrustApplication") || trust.eq_ignore_ascii_case("mediumIL");
                 found = Some(AppInfo { desktop, aliases: Vec::new() });
+                // `<Application …/>` has no content and no closing tag.
+                if tag.trim_end().ends_with("/>") {
+                    break;
+                }
             }
             ("Application", Some(_)) if close => break,
             ("Extension", Some(_)) => {
