@@ -760,6 +760,53 @@ mod tests {
     }
 }
 
+/// Result of asking for administrator rights.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Elevation {
+    Started,
+    /// The user said no: never ask again by another route.
+    Declined,
+    Failed(u32),
+}
+
+/// Start a program, or with `item` a shell item (parsing name), as
+/// administrator. Waits for the User Account Control prompt, so call it on a
+/// worker thread with COM. `quiet`: no error box from Windows on failure.
+pub unsafe fn run_as_admin(target: &str, item: bool, quiet: bool) -> Elevation {
+    use windows::Win32::UI::Shell::SHParseDisplayName;
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_IDLIST, SEE_MASK_INVOKEIDLIST, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    let (file, verb) = (w16(target), w16("runas"));
+    let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    // The calling thread ends right after this.
+    info.fMask = SEE_MASK_NOASYNC | if quiet { SEE_MASK_FLAG_NO_UI } else { 0 };
+    info.lpVerb = verb.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    let mut pidl = std::ptr::null_mut();
+    if item {
+        if SHParseDisplayName(&windows::core::HSTRING::from(target), None, &mut pidl, 0, None).is_err() || pidl.is_null() {
+            return Elevation::Failed(ERROR_FILE_NOT_FOUND);
+        }
+        info.fMask |= SEE_MASK_IDLIST | SEE_MASK_INVOKEIDLIST;
+        info.lpIDList = pidl as *mut _;
+    } else {
+        info.lpFile = file.as_ptr();
+    }
+    let result = if ShellExecuteExW(&mut info) != 0 {
+        Elevation::Started
+    } else {
+        match GetLastError() {
+            ERROR_CANCELLED => Elevation::Declined,
+            e => Elevation::Failed(e),
+        }
+    };
+    if !pidl.is_null() {
+        windows::Win32::System::Com::CoTaskMemFree(Some(pidl as _));
+    }
+    result
+}
+
 /// Shell-Element (Parsing-Name, z. B. `shell:AppsFolder\<AUMID>`) mit einem
 /// Verb ausführen, ohne den Umweg über explorer.exe. `false` bei Fehler.
 pub unsafe fn open_parsing(parsing: &str, verb: &str) -> bool {

@@ -1694,7 +1694,9 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
 }
 
 /// Rechtsklick auf eine App: anheften (Start/Taskleiste), als Admin starten,
-/// Speicherort öffnen, deinstallieren.
+/// Speicherort öffnen, App-Einstellungen, deinstallieren. Apps aus einem Paket
+/// (Store, MSIX) haben im Katalog keinen exe-Pfad: Ob sie als Admin starten
+/// können, sagt ihr Manifest; dafür haben sie eine eigene Einstellungsseite.
 unsafe fn app_menu(hwnd: HWND, app: usize) {
     let Some((id, pinned, exe)) = with(|st| {
         let a = st.apps.get(app)?;
@@ -1704,22 +1706,38 @@ unsafe fn app_menu(hwnd: HWND, app: usize) {
         return;
     };
     let mut items = vec![Item::Cmd(1, if pinned { t!("Von Start lösen", "Unpin from Start") } else { t!("An Start anheften", "Pin to Start") })];
+    let settings = crate::package::settings_uri(&id);
+    let admin = exe.is_some() || crate::package::app_info(&id).is_some_and(|a| a.desktop);
     if let Some(exe) = &exe {
         let on_bar = crate::bar::is_pinned(exe);
         items.push(Item::Cmd(2, if on_bar { t!("Von Taskleiste lösen", "Unpin from taskbar") } else { t!("An Taskleiste anheften", "Pin to taskbar") }));
+    }
+    if admin || settings.is_some() {
         items.push(Item::Sep);
+    }
+    if admin {
         items.push(Item::Cmd(3, t!("Als Administrator ausführen", "Run as administrator")));
+    }
+    if exe.is_some() {
         items.push(Item::Cmd(4, t!("Dateispeicherort öffnen", "Open file location")));
+    }
+    if settings.is_some() {
+        items.push(Item::Cmd(6, t!("App-Einstellungen", "App settings")));
     }
     items.push(Item::Sep);
     items.push(Item::Cmd(5, t!("Deinstallieren", "Uninstall")));
     let cmd = menus::popup(hwnd, &items);
+    let has_exe = exe.is_some();
     let exe = exe.unwrap_or_default();
     match cmd {
         2 => crate::bar::toggle_pin(&exe),
         3 => {
             hide();
-            shell_exec("runas", &exe, "");
+            if has_exe {
+                shell_exec("runas", &exe, "");
+            } else {
+                apps::launch_admin(&id);
+            }
         }
         4 => {
             hide();
@@ -1728,6 +1746,10 @@ unsafe fn app_menu(hwnd: HWND, app: usize) {
         5 => {
             hide();
             shell_open("ms-settings:appsfeatures", "", SW_SHOWNORMAL);
+        }
+        6 => {
+            hide();
+            shell_open(&settings.unwrap_or_default(), "", SW_SHOWNORMAL);
         }
         _ => {}
     }
