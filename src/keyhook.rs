@@ -63,6 +63,13 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
     if shell_only && !crate::shellmode::active() {
         return None;
     }
+    // Switched off in the bar menu: the keys go to Windows again.
+    if a == Action::Command && !crate::settings::get().command_center {
+        return None;
+    }
+    if a == Action::Timeline && !crate::settings::get().activity {
+        return None;
+    }
     Some(match a {
         Action::Search => (start::hwnd(), start::WM_TOGGLE, 1),
         Action::WinX => (bar::hwnd(), bar::WM_BAR_WINX, 0),
@@ -84,6 +91,9 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::JumpList(n) => (bar::hwnd(), bar::WM_BAR_NUM_JUMP, n),
         Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
         Action::Zone(next) => (bar::hwnd(), bar::WM_BAR_ZONE, next as usize),
+        Action::Command => (bar::hwnd(), bar::WM_BAR_COMMAND, 0),
+        Action::Timeline => (bar::hwnd(), bar::WM_BAR_COMMAND, 1),
+        Action::Custom(i) => (bar::hwnd(), bar::WM_BAR_TARGET, i),
         Action::Shell(k) => (bar::hwnd(), bar::WM_BAR_SHELLKEY, k as usize),
     })
 }
@@ -121,6 +131,12 @@ enum Action {
     Zone(bool),
     /// Win+E, Win+R, Win+P … (`shellkeys`), nur im Shell-Modus.
     Shell(crate::shellkeys::Key),
+    /// Win+Alt+Space: Command Center (`command`).
+    Command,
+    /// Win+Alt+Y: activity timeline.
+    Timeline,
+    /// Shortcut of something the user named (`shortcuts::target`).
+    Custom(usize),
 }
 
 /// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
@@ -165,6 +181,9 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::Cast => Action::Shell(Key::Cast),
             N::Settings => Action::Shell(Key::Settings),
             N::Screenshot => Action::Shell(Key::Screenshot),
+            N::CommandCenter => Action::Command,
+            N::Timeline => Action::Timeline,
+            N::Custom(i) => Action::Custom(i),
         });
     }
     let nth = match vk {
@@ -310,7 +329,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Alt allein gedrückt und wieder losgelassen öffnet in vielen Apps
                 // die Menüleiste – die geschluckte Zahl dazwischen sieht die App
                 // nicht. Eine unbelegte Taste dazwischen verhindert das.
-                if down && (msg == bar::WM_BAR_NUM_JUMP || msg == bar::WM_BAR_ZONE || (msg == bar::WM_BAR_PASTE && modifiers().2)) {
+                if down && (msg == bar::WM_BAR_NUM_JUMP || msg == bar::WM_BAR_ZONE || (matches!(msg, bar::WM_BAR_PASTE | bar::WM_BAR_COMMAND | bar::WM_BAR_TARGET) && modifiers().2)) {
                     send_keys(&[(VK_MASK, false), (VK_MASK, true)]);
                 }
                 // Nur beim ersten Druck auslösen: Tastenwiederholung beim
@@ -435,6 +454,9 @@ mod tests {
         assert_eq!(action(VK_RIGHT, ALT), Some(Action::Zone(true)));
         assert_eq!(action(b'E' as u16, NONE), Some(Action::Shell(crate::shellkeys::Key::Files)));
         assert_eq!(action(VK_SNAPSHOT, NONE), Some(Action::Shell(crate::shellkeys::Key::Screenshot)));
+        assert_eq!(action(VK_SPACE, ALT), Some(Action::Command));
+        // Win+Space (keyboard layouts) stays with Windows.
+        assert_eq!(action(VK_SPACE, NONE), None);
         assert_eq!(action(VK_KEY_B, ALT), None);
         assert_eq!(action(VK_KEY_T, (true, true, false)), Some(Action::Crop));
     }

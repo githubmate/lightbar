@@ -145,6 +145,7 @@ mod tests {
     //! Platzhalter in beiden Sprachen.
 
     const SOURCES: &[(&str, &str)] = &[
+        ("activity.rs", include_str!("activity.rs")),
         ("ai.rs", include_str!("ai.rs")),
         ("ai_tools.rs", include_str!("ai_tools.rs")),
         ("apps.rs", include_str!("apps.rs")),
@@ -152,21 +153,30 @@ mod tests {
         ("bar.rs", include_str!("bar.rs")),
         ("calendar.rs", include_str!("calendar.rs")),
         ("chat.rs", include_str!("chat.rs")),
+        ("command/mod.rs", include_str!("command/mod.rs")),
+        ("command/providers.rs", include_str!("command/providers.rs")),
+        ("command/ui.rs", include_str!("command/ui.rs")),
         ("destlist.rs", include_str!("destlist.rs")),
         ("display.rs", include_str!("display.rs")),
         ("jumplist.rs", include_str!("jumplist.rs")),
         ("kbd.rs", include_str!("kbd.rs")),
         ("main.rs", include_str!("main.rs")),
         ("menus.rs", include_str!("menus.rs")),
+        ("named.rs", include_str!("named.rs")),
+        ("notice.rs", include_str!("notice.rs")),
         ("preview.rs", include_str!("preview.rs")),
         ("quick.rs", include_str!("quick.rs")),
         ("shell.rs", include_str!("shell.rs")),
+        ("context.rs", include_str!("context.rs")),
+        ("send.rs", include_str!("send.rs")),
         ("start.rs", include_str!("start.rs")),
         ("status.rs", include_str!("status.rs")),
         ("tray.rs", include_str!("tray.rs")),
         ("uia.rs", include_str!("uia.rs")),
         ("usage.rs", include_str!("usage.rs")),
         ("watchdog.rs", include_str!("watchdog.rs")),
+        ("workflow.rs", include_str!("workflow.rs")),
+        ("workspace.rs", include_str!("workspace.rs")),
     ];
 
     /// Liest ein Rust-Stringliteral (normal oder raw) ab `s` (nach Leerraum).

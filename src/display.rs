@@ -337,7 +337,7 @@ unsafe extern "system" fn collect(mon: HMONITOR, _: HDC, _: *mut RECT, lp: LPARA
     1
 }
 
-fn from_wide(s: &[u16]) -> String {
+pub(crate) fn from_wide(s: &[u16]) -> String {
     let n = s.iter().position(|&c| c == 0).unwrap_or(s.len());
     String::from_utf16_lossy(&s[..n])
 }
