@@ -1458,6 +1458,7 @@ unsafe fn refresh_inner(hwnd: HWND, refetch: Option<HWND>) {
         s.info = info;
     });
     if changed {
+        crate::preview::sync(&all);
         prof(3);
         kick(hwnd);
         InvalidateRect(hwnd, null(), 0);
