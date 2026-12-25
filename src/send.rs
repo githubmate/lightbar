@@ -123,8 +123,8 @@ unsafe fn take(p: windows::core::Result<windows::core::PWSTR>) -> Option<String>
     s.filter(|s| !s.is_empty())
 }
 
-unsafe fn each_handler(ext: &str, mut f: impl FnMut(&IAssocHandler, String) -> bool) {
-    let Ok(list) = SHAssocEnumHandlers(&HSTRING::from(ext), ASSOC_FILTER_RECOMMENDED) else { return };
+unsafe fn each_handler(ext: &str, filter: ASSOC_FILTER, mut f: impl FnMut(&IAssocHandler, String) -> bool) {
+    let Ok(list) = SHAssocEnumHandlers(&HSTRING::from(ext), filter) else { return };
     loop {
         let mut one = [None];
         let mut n = 0;
@@ -144,7 +144,7 @@ unsafe fn each_handler(ext: &str, mut f: impl FnMut(&IAssocHandler, String) -> b
 pub unsafe fn handlers(kind: &str) -> Vec<Handler> {
     let mut out = Vec::new();
     if kind.starts_with('.') {
-        each_handler(kind, |h, name| {
+        each_handler(kind, ASSOC_FILTER_RECOMMENDED, |h, name| {
             if let Some(title) = take(h.GetUIName()) {
                 out.push(Handler { title, name });
             }
@@ -152,6 +152,33 @@ pub unsafe fn handlers(kind: &str) -> Vec<Handler> {
         });
     }
     out
+}
+
+/// File names (or ids of Store apps) of the programs registered for all of
+/// these kinds, in lower case.
+pub unsafe fn programs(kinds: &[String]) -> Vec<String> {
+    let mut common: Option<Vec<String>> = None;
+    // Asking Windows takes a moment per type; a wild mix has no answer anyway.
+    if kinds.len() > 4 {
+        return Vec::new();
+    }
+    for k in kinds {
+        let mut v = Vec::new();
+        if k == "folder" {
+            v.push("explorer.exe".to_string());
+            v.push("code.exe".to_string());
+        } else if !k.is_empty() {
+            each_handler(k, ASSOC_FILTER_NONE, |_, name| {
+                v.push(name.rsplit('\\').next().unwrap_or(&name).to_lowercase());
+                false
+            });
+        }
+        common = Some(match common {
+            None => v,
+            Some(c) => c.into_iter().filter(|x| v.contains(x)).collect(),
+        });
+    }
+    common.unwrap_or_default()
 }
 
 unsafe fn data_object(paths: &[String]) -> windows::core::Result<IDataObject> {
@@ -170,7 +197,7 @@ pub unsafe fn open_with(target: &Target, paths: &[String]) -> bool {
         Target::Handler(wanted) => {
             let Some(first) = paths.first() else { return false };
             let mut ok = false;
-            each_handler(&extension(first), |h, name| {
+            each_handler(&extension(first), ASSOC_FILTER_RECOMMENDED, |h, name| {
                 if name != *wanted {
                     return false;
                 }

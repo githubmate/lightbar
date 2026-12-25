@@ -34,6 +34,45 @@ thread_local! {
     static HOVER: RefCell<Option<(isize, String, Instant)>> = const { RefCell::new(None) };
 }
 
+thread_local! {
+    /// Plätze der Apps, die für das Gezogene eingetragen sind.
+    static MATCHING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Programme je Dateityp, zuletzt gefragt.
+    static LAST: RefCell<(Vec<String>, Vec<String>)> = const { RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Wird dieser Platz gerade hervorgehoben?
+pub(super) fn takes(slot: &str) -> bool {
+    MATCHING.with(|m| m.borrow().iter().any(|s| s == slot))
+}
+
+/// Apps hervorheben, die laut Windows diese Dateien öffnen. Einmal je Ziehen;
+/// die Antwort für denselben Dateityp bleibt gemerkt.
+unsafe fn highlight(items: &crate::send::Items) {
+    let mut found = Vec::new();
+    if !items.paths.is_empty() && crate::settings::get().context_drag {
+        if LAST.with(|l| l.borrow().0 != items.kinds) {
+            let programs = crate::send::programs(&items.kinds);
+            LAST.with(|l| *l.borrow_mut() = (items.kinds.clone(), programs));
+        }
+        let groups = with(|s| s.groups.clone()).unwrap_or_default();
+        let programs = LAST.with(|l| l.borrow().1.clone());
+        for g in groups {
+            let exe = g.exe.clone().or_else(|| g.windows.first().and_then(|&h| exe_of(h))).unwrap_or_default().to_lowercase();
+            let name = exe.rsplit('\\').next().unwrap_or_default();
+            let id = g.key.strip_prefix("aumid:").unwrap_or_default().to_lowercase();
+            if programs.iter().any(|p| p == name || (!id.is_empty() && *p == id)) && takes_files(&g, items) {
+                found.push(g.slot);
+            }
+        }
+    }
+    if MATCHING.with(|m| m.replace(found.clone())) != found {
+        for b in all_bars() {
+            InvalidateRect(b, null(), 0);
+        }
+    }
+}
+
 #[implement(IDropTarget)]
 struct Target {
     bar: isize,
@@ -108,6 +147,8 @@ impl IDropTarget_Impl for Target_Impl {
         unsafe {
             *self.items.borrow_mut() = crate::send::Items::new(data.map(|d| dropped_files(d)).unwrap_or_default());
             *self.answer.borrow_mut() = None;
+            let items = self.items.borrow().clone();
+            highlight(&items);
             // Ausgeblendete Leiste: beim Ziehen über den Streifen einblenden.
             if autohide_on() {
                 autohide_tick(self.bar as HWND);
@@ -126,6 +167,7 @@ impl IDropTarget_Impl for Target_Impl {
         unsafe {
             end_hover();
             *self.items.borrow_mut() = Default::default();
+            highlight(&Default::default());
             if autohide_on() {
                 autohide_tick(self.bar as HWND);
             }
@@ -138,6 +180,7 @@ impl IDropTarget_Impl for Target_Impl {
             end_hover();
             let place = self.place(pt);
             let items = self.items.take();
+            highlight(&Default::default());
             // `data` ist beim Ablegen dasselbe wie bei DragEnter.
             let _ = data;
             if !effect.is_null() {

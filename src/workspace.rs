@@ -613,11 +613,23 @@ static RUN: AtomicU32 = AtomicU32::new(0);
 /// Result for the UI thread: title, text and the window to bring to the front.
 static REPORT: Mutex<Option<(String, String, isize)>> = Mutex::new(None);
 
+/// A workspace has been restored: timeline and contextual buttons.
+pub unsafe fn opened(name: &str) {
+    crate::activity::note_workspace(name);
+    crate::context::set_workspace(name);
+}
+
+/// Its first `folder` line: the project folder.
+pub fn first_folder(name: &str) -> Option<String> {
+    let text = file_of(name).and_then(|p| std::fs::read_to_string(p).ok())?;
+    parse(&text).folders.into_iter().next()
+}
+
 /// `WM_BAR_WORKSPACE`: show how the restore went.
 pub unsafe fn show_report() {
     let Some((title, text, front)) = REPORT.lock().ok().and_then(|mut r| r.take()) else { return };
     if front != 0 {
-        crate::activity::note_workspace(&title);
+        opened(&title);
     }
     let h = front as HWND;
     if front != 0 && IsWindow(h) != 0 && IsWindowVisible(h) != 0 {

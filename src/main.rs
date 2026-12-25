@@ -21,6 +21,7 @@ mod bar;
 mod calendar;
 mod clockfmt;
 mod command;
+mod context;
 mod crop;
 mod chat;
 mod destlist;

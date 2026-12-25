@@ -339,6 +339,10 @@ unsafe fn quick_data() -> Data {
         ..Data::default()
     };
     read_values(&mut d);
+    // Workflows of the app in front come first.
+    if let Some(exe) = crate::bar::exe_of(GetForegroundWindow()) {
+        d.workflows.sort_by_key(|w| !w.is_for(&exe));
+    }
     d
 }
 

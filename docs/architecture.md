@@ -1,6 +1,6 @@
-# Architecture and productivity shell plan
+# Architecture and productivity shell
 
-A short map of the code, written before the productivity features were added, and the plan they follow. It is meant for whoever changes the code next.
+A short map of the code, begun before the productivity features were added, and how each of them was built. It is meant for whoever changes the code next.
 
 ## How Lightbar is built
 
@@ -90,11 +90,19 @@ Decisions:
 - **Workflows are the extension point.** `files = .png .jpg` offers one for files, `for = code.exe` puts it into the right-click menu of an app, and `{files}`, `{file}` and `{folder}` stand for what was dropped. A program can add an action by putting such a file into the workflows folder. Nothing in it runs without the user choosing it, and command lines, with the real paths in them, are confirmed every time.
 - Lightbar does not read app data and has no integrations of its own with particular apps.
 
-## Plan for the next milestones
+## Milestone 6: Contextual taskbar
 
-Each is its own commit and leaves the earlier features working.
+`context.rs` decides, `bar.rs` lays out and draws.
 
-6. **Contextual taskbar**: fixed, visible rules (which buttons for which app). It shows buttons and never starts anything by itself.
+- **Fixed rules.** Developer apps get a terminal, media apps previous/play/next, call apps the microphone. A workspace that is open adds its project folder (its first `folder` line), which the terminal then uses too. Workflows add themselves with `for = program.exe` or `in_workspace = name`. The same app in the same workspace always shows the same buttons.
+- **Only free space.** `context_places` works on the finished layout, between the app buttons and the notification area. No other button moves, grouping and previews are untouched, and if not all contextual buttons fit, none is shown. At most five.
+- **Nothing runs by itself.** If the buttons change between pressing and releasing the mouse, the click does nothing.
+- **Events only.** They are worked out on the foreground event. Workflow files and `context.txt` are read again only when their times change. Windows owned by Lightbar keep the context they were opened in.
+- **Dragging files** outlines the apps registered for the type (`send::programs`, asked once per drag and remembered for the last type).
+- **Command Center**: workflows of the app in front come first.
+- Every kind has its own switch (`context_*` in settings.txt); the app lists are in `context.txt`.
+- "Workspace open" means: restored with Lightbar since it was started, and no other one since. Windows does not know Lightbar's workspaces, so closing its windows does not end it.
+- Media buttons send the media keys. Windows decides which player gets them, usually the one that played last.
 
 ## Limits
 

@@ -245,6 +245,8 @@ fn workspace(v: &str) -> Result<Step, String> {
     let name = crate::named::valid_name(v)?;
     Ok(Step::new(name.clone(), move || {
         let Some((out, _)) = (unsafe { crate::workspace::restore_now(&name, &cancelled) })? else { return Ok(()) };
+        let opened = name.clone();
+        on_ui(move || unsafe { crate::workspace::opened(&opened) })?;
         if out.missing.is_empty() {
             Ok(())
         } else {
@@ -388,6 +390,7 @@ fn parse(text: &str, files: &[String]) -> Workflow {
         match key.as_str() {
             "description" => w.info.description = value.to_string(),
             "for" => w.info.apps = value.to_ascii_lowercase().split([',', ' ']).filter(|s| !s.is_empty()).map(String::from).collect(),
+            "in_workspace" => w.info.workspace = value.to_string(),
             "files" => {
                 w.info.needs_files = true;
                 w.info.kinds = value.to_ascii_lowercase().split([',', ' ']).filter(|s| !s.is_empty() && *s != "any").map(String::from).collect();
@@ -438,6 +441,8 @@ pub struct Info {
     /// Works on files; `kinds` empty = any (`files = .png .jpg`, `folder`).
     pub needs_files: bool,
     pub kinds: Vec<String>,
+    /// Shown on the bar while this workspace is open (`in_workspace = name`).
+    pub workspace: String,
 }
 
 impl Info {
@@ -653,7 +658,7 @@ fn header() -> String {
     for a in ACTIONS {
         s.push_str(&format!("#   {:<12} = {}\n", a.key, a.help));
     }
-    s.push_str("#\n# To work on files dropped on the bar or copied in File Explorer, write {files}, {file} (the first)\n# or {folder} (its folder) in open_with, terminal, folder, file or run.\n#\n#   files        = any, folder or .png .jpg: offered only for these\n#   for          = code.exe: also in the right-click menu of this app\n#   description  = shown in the Command Center\n#   on_error     = stop / continue (default: continue)\n\n");
+    s.push_str("#\n# To work on files dropped on the bar or copied in File Explorer, write {files}, {file} (the first)\n# or {folder} (its folder) in open_with, terminal, folder, file or run.\n#\n#   files        = any, folder or .png .jpg: offered only for these\n#   for          = code.exe: in the right-click menu of this app, and on the bar while it is in front\n#   in_workspace = name: on the bar while this workspace is open\n#   description  = shown in the Command Center\n#   on_error     = stop / continue (default: continue)\n\n");
     s
 }
 

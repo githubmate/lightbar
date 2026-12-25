@@ -199,6 +199,8 @@ enum Hit {
     Desktop,
     Usage,
     TaskMgr,
+    /// Schaltfläche passend zur aktiven App (`context.rs`).
+    Context(usize),
 }
 
 #[derive(Clone)]
@@ -648,6 +650,8 @@ struct Layout {
     status: RECT,
     clock: RECT,
     desktop: RECT,
+    /// Kontext-Schaltflächen im freien Platz (setzt `current_layout`).
+    context: Vec<RECT>,
 }
 
 /// Maße der Leiste (logische Pixel) je Größe. "Klein" entspricht der
@@ -929,7 +933,7 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     } else {
         empty
     };
-    Layout { usage: usage_r, show_usage: usage, taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop }
+    Layout { usage: usage_r, show_usage: usage, taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop, context: Vec::new() }
 }
 
 /// Aufteilung einer senkrechten Leiste (links oder rechts): oben der
@@ -1026,7 +1030,7 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let first = chevron.is_some() as i32;
     let tray = (0..shown as i32).map(|n| at(first + n)).collect();
     let taskmgr = if i.primary { row(px(dpi, 8), px(dpi, TASKMGR_W)) } else { empty };
-    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
+    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop, context: Vec::new() }
 }
 
 /// Schriftfamilie der Leiste: die gewählte, sonst (nicht installiert)
@@ -1057,6 +1061,34 @@ fn clock_spec(s: &crate::settings::Settings, vertical: bool) -> crate::clockfmt:
 
 /// Layout einer Leiste und die Tray-Icons, die darin Platz haben. Tray-Icons,
 /// die nicht mehr passen, zeigt der Überlauf.
+/// Kontext-Schaltflächen zwischen den App-Buttons und dem Infobereich.
+fn context_places(l: &Layout, vertical: bool, dpi: u32) -> Vec<RECT> {
+    let n = crate::context::count();
+    if n == 0 {
+        return Vec::new();
+    }
+    let shown = |r: &&RECT| r.right > r.left && r.bottom > r.top;
+    let end = |r: &RECT| if vertical { r.bottom } else { r.right };
+    let from = l.tasks.iter().chain([&l.start, &l.search, &l.taskview]).chain(l.more.iter()).filter(shown).map(end).max().unwrap_or(0);
+    let to = l.tray.iter().chain([&l.kbd, &l.status, &l.clock]).chain(l.chevron.iter()).filter(shown).map(|r| lead(vertical, r)).min().unwrap_or(0);
+    let across = if vertical { (l.start.left, l.start.right) } else { (l.start.top, l.start.bottom) };
+    crate::context::places(n, from, to, across, vertical, dpi)
+}
+
+/// Aktive App, Arbeitsbereich oder Einstellung geändert: Kontext-Schaltflächen
+/// neu bestimmen und weich einblenden.
+pub fn context_changed() {
+    unsafe {
+        if crate::context::update() {
+            crate::context::forget_press();
+            with(|s| s.anim.context = 0.0);
+            let h = self::hwnd();
+            kick(h);
+            InvalidateRect(h, null(), 0);
+        }
+    }
+}
+
 unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     let (n, battery, kbd) = with(|s| (s.groups.len(), s.status.as_ref().is_some_and(|x| x.battery.is_some()), s.kbd.is_some()))?;
     let dpi = bar_dpi(hwnd);
@@ -1067,7 +1099,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     let settings = crate::settings::get();
     let vertical = crate::display::edge().vertical();
     let size = settings.bar_size.resolve(crate::display::small_buttons());
-    let l = layout(&LayoutInput {
+    let mut l = layout(&LayoutInput {
         width: rc.right,
         vertical,
         length: rc.bottom,
@@ -1093,6 +1125,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     if primary {
         tray::set_shown(l.tray.len());
         tray.truncate(l.tray.len());
+        l.context = context_places(&l, vertical, dpi);
     }
     Some((l, tray))
 }
@@ -1119,6 +1152,9 @@ unsafe fn hit_at(hwnd: HWND, x: i32, y: i32) -> Hit {
     }
     if l.chevron.is_some_and(|r| inside(&r, x, y)) {
         return Hit::Chevron;
+    }
+    if let Some(i) = l.context.iter().position(|r| inside(r, x, y)) {
+        return Hit::Context(i);
     }
     if inside(&l.kbd, x, y) {
         return Hit::Kbd;
@@ -1988,6 +2024,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
         crate::command::menu(&s),
         crate::activity::menu(&s, &keep),
+        crate::context::menu(&s),
         crate::awake::menu(&awake_end),
         Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
@@ -2072,6 +2109,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         n if crate::awake::command(n) => {}
         n if crate::command::command(n) => {}
         n if crate::activity::on_menu(n) => {}
+        n if crate::context::on_menu(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);
@@ -2145,6 +2183,7 @@ unsafe fn tip_text(hit: Hit) -> String {
         Hit::Tray(i) => tray::tip(i),
         Hit::Chevron => t!("Ausgeblendete Symbole anzeigen", "Show hidden icons").into(),
         Hit::More => t!("Weitere Apps", "More apps").into(),
+        Hit::Context(i) => crate::context::name(i),
         Hit::Search => t!("Suchen", "Search").into(),
         Hit::TaskView => t!("Aufgabenansicht", "Task view").into(),
         Hit::Kbd => with(|s| s.kbd.as_ref().map(crate::kbd::tooltip)).flatten().unwrap_or_default(),
@@ -2198,6 +2237,7 @@ unsafe fn rect_of(hwnd: HWND, hit: Hit) -> Option<RECT> {
         Hit::Tray(i) => tray.iter().position(|t| t.0 == i).map(|p| l.tray[p]),
         Hit::Chevron => l.chevron,
         Hit::More => l.more,
+        Hit::Context(i) => l.context.get(i).copied(),
         Hit::Search => Some(l.search),
         Hit::TaskView => Some(l.taskview),
         Hit::Kbd => Some(l.kbd),
@@ -3016,6 +3056,10 @@ pub fn ui_elements() -> Vec<UiElement> {
         if let Some(r) = l.more {
             push(Hit::More, "more".into(), t!("Weitere Apps", "More apps").into(), t!("Apps, die in der Leiste keinen Platz haben", "Apps that do not fit on the taskbar"), r);
         }
+        for (i, b) in crate::context::current().into_iter().enumerate() {
+            let Some(&r) = l.context.get(i) else { continue };
+            push(Hit::Context(i), format!("context:{i}"), b.name, t!("Passend zur aktiven App", "For the active app"), r);
+        }
         if let Some(r) = l.chevron {
             push(Hit::Chevron, "overflow".into(), t!("Ausgeblendete Symbole anzeigen", "Show hidden icons").into(), t!("Infobereich", "Notification area"), r);
         }
@@ -3159,6 +3203,8 @@ struct Anim {
     x: HashMap<String, f32>,
     /// Zuletzt gedrückter Button (Feder-Effekt).
     press: Option<(String, Instant)>,
+    /// Einblenden der Kontext-Schaltflächen 0..1.
+    context: f32,
 }
 
 const PRESS_S: f32 = 0.28;
@@ -3170,6 +3216,7 @@ fn hit_id(hit: Hit, groups: &[Group]) -> Option<String> {
         Hit::Tray(i) => format!("t:{i}"),
         Hit::Chevron => "chevron".into(),
         Hit::More => "more".into(),
+        Hit::Context(i) => format!("c:{i}"),
         Hit::Search => "search".into(),
         Hit::TaskView => "taskview".into(),
         Hit::Kbd => "kbd".into(),
@@ -3310,6 +3357,7 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
             approach(v, target, 0.22, 0.01, &mut moving);
         }
         s.anim.hover.retain(|id, v| *v > 0.0 || Some(id) == hover_id.as_ref());
+        approach(&mut s.anim.context, 1.0, 0.16, 0.01, &mut moving);
 
         let mut live = Vec::with_capacity(s.groups.len());
         for (i, g) in s.groups.iter().enumerate() {
@@ -5009,6 +5057,8 @@ struct PaintGroup {
     icon: HICON,
     /// Aufmerksamkeit (Pulsstärke) oder None.
     attention: Option<f32>,
+    /// Öffnet, was gerade gezogen wird.
+    takes: bool,
     /// Animationswerte: Position, Einblenden, Laufend-Strich.
     x: Option<f32>,
     appear: f32,
@@ -5032,6 +5082,7 @@ unsafe fn paint(hwnd: HWND) {
                     appear: s.anim.appear.get(&id).copied().unwrap_or(0.0),
                     ind: s.anim.ind.get(&id).copied().unwrap_or(0.0),
                     windows: g.windows.clone(),
+                    takes: dragdrop::takes(&g.slot),
                     icon: g.icon,
                     attention: s.attention_of(&g.windows).map(attention_level),
                     id,
@@ -5041,9 +5092,9 @@ unsafe fn paint(hwnd: HWND) {
         let dragged = s.drag.as_ref().filter(|d| d.active).and_then(|d| s.groups.iter().find(|g| g.slot == d.slot).map(|g| (format!("g:{}", g.key), d.pos)));
         // Hover gilt nur auf der Leiste unter der Maus.
         let hover: Vec<(String, f32)> = if s.hover_hwnd == hwnd { s.anim.hover.iter().map(|(k, v)| (k.clone(), *v)).collect() } else { Vec::new() };
-        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.ram, dragged)
+        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.ram, dragged, s.anim.context)
     });
-    let Some((status, groups, hover, press_anim, t, taskmgr_icon, ram, dragged)) = snapshot else {
+    let Some((status, groups, hover, press_anim, t, taskmgr_icon, ram, dragged, context_in)) = snapshot else {
         let mut ps: PAINTSTRUCT = zeroed();
         BeginPaint(hwnd, &mut ps);
         EndPaint(hwnd, &ps);
@@ -5106,7 +5157,7 @@ unsafe fn paint(hwnd: HWND) {
 
         let fg = GetForegroundWindow();
         let is = px(dpi, m.icon);
-        for (i, PaintGroup { id, windows, icon, attention, x: anim_x, appear: anim_appear, ind: anim_ind }) in groups.iter().enumerate() {
+        for (i, PaintGroup { id, windows, icon, takes, attention, x: anim_x, appear: anim_appear, ind: anim_ind }) in groups.iter().enumerate() {
             let Some(base) = l.tasks.get(i) else { continue };
             // Weich nachrutschende Position (entlang der Leiste).
             let rel = lead(vertical, base) - lead(vertical, &l.start);
@@ -5125,6 +5176,12 @@ unsafe fn paint(hwnd: HWND) {
                 round(dc, &r, mix(ACTIVE, rgb(66, 66, 66), hv(id)), radius);
             } else {
                 hover_bg(dc, &r, hv(id));
+            }
+            // Passende Apps beim Ziehen von Dateien: Rahmen in Akzentfarbe.
+            if *takes {
+                let w = px(dpi, 2);
+                round(dc, &r, accent(), radius);
+                round(dc, &RECT { left: r.left + w, top: r.top + w, right: r.right - w, bottom: r.bottom - w }, mix(BG, HOVER, hv(id).max(if active { 1.0 } else { 0.0 })), radius - w);
             }
             // Einblenden (wächst aus 55 %) und Feder beim Klick.
             let appear = anim::ease_out(*anim_appear);
@@ -5198,6 +5255,20 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(r) = l.more {
             hover_bg(dc, &r, hv("more"));
             text(dc, "\u{E712}", &r, icons, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        // Kontext-Schaltflächen, mit einer feinen Linie abgesetzt.
+        if let Some(first) = l.context.first() {
+            let line = if vertical {
+                RECT { left: first.left + px(dpi, 10), right: first.right - px(dpi, 10), top: first.top - px(dpi, 5), bottom: first.top - px(dpi, 4) }
+            } else {
+                RECT { left: first.left - px(dpi, 5), right: first.left - px(dpi, 4), top: first.top + px(dpi, 10), bottom: first.bottom - px(dpi, 10) }
+            };
+            fill(dc, &line, mix(BG, BORDER, context_in));
+            for (i, (b, r)) in crate::context::current().iter().zip(&l.context).enumerate() {
+                hover_bg(dc, r, hv(&format!("c:{i}")));
+                text(dc, &b.face, r, if b.symbol { icons } else { font }, mix(BG, TEXT, context_in), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
 
         // Infobereich
@@ -5951,6 +6022,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     kick(hwnd);
                     if hwnd == self::hwnd() {
                         crate::activity::on_foreground();
+                        context_changed();
                     }
                 }
                 _ => {
@@ -6046,6 +6118,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if hit != Hit::Chevron {
                 tray::hide_overflow();
             }
+            crate::context::pressed(if let Hit::Context(i) = hit { Some(i) } else { None });
             if let (WM_LBUTTONDOWN, Hit::Task(i)) = (msg, hit) {
                 // Möglicher Beginn eines Ziehens; zum Ziehen wird es erst ab ein paar Pixeln.
                 let pos = along(crate::display::edge().vertical(), x, y);
@@ -6104,6 +6177,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
                 Hit::More => more_menu(hwnd),
+                Hit::Context(i) => crate::context::run(i),
                 Hit::Search => crate::start::toggle(true),
                 // Win+Tab, wie die Aufgabenansicht-Taste von Windows.
                 Hit::TaskView if crate::shellmode::active() => crate::taskview::toggle(),
@@ -6204,6 +6278,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::Tray(i) => tray_click(hwnd, i, Click::Right),
                 Hit::Chevron => bar_menu(hwnd),
                 Hit::More => more_menu(hwnd),
+                Hit::Context(_) => {
+                    let id = menus::popup(hwnd, &crate::context::items(&crate::settings::get()));
+                    crate::context::on_menu(id);
+                }
                 Hit::Status if on_volume_glyph(hwnd, x) => audio_menu(hwnd),
                 Hit::Status => status_menu(hwnd),
                 Hit::Kbd => kbd_menu(hwnd),
