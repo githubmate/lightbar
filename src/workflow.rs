@@ -60,6 +60,8 @@ const ACTIONS: &[ActionKind] = &[
     ActionKind { key: "app", help: "name in the Start menu          start an app", parse: app },
     ActionKind { key: "folder", help: "D:\\Projects                     open a folder", parse: folder },
     ActionKind { key: "file", help: "D:\\Notes\\todo.docx              open a file with its app", parse: file },
+    ActionKind { key: "open_with", help: "Paint | {files}                 open files with an app", parse: open_with },
+    ActionKind { key: "terminal", help: "{folder}                        open a terminal in a folder", parse: terminal },
     ActionKind { key: "url", help: "https://example.com             open an address in the browser", parse: url },
     ActionKind { key: "settings", help: "quiethours                      open a page of Windows Settings", parse: settings_page },
     ActionKind { key: "workspace", help: "name                            restore a saved workspace", parse: workspace },
@@ -167,6 +169,41 @@ fn folder(v: &str) -> Result<Step, String> {
         }
         open(&path)
     }))
+}
+
+/// `Paint | "C:\a.png" "C:\b.png"`, or one path without quotes.
+fn open_with(v: &str) -> Result<Step, String> {
+    let (app, files) = v.split_once('|').ok_or(t!("„App | Dateien“ erwartet", "expected app | files"))?;
+    let (app, files) = (app.trim().to_string(), files.trim());
+    let paths: Vec<String> = if files.contains('"') { files.split('"').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect() } else { vec![files.to_string()] };
+    if app.is_empty() || files.is_empty() {
+        return Err(t!("„App | Dateien“ erwartet", "expected app | files").into());
+    }
+    let label = tf!("Mit {} öffnen", "Open with {}", app);
+    // A script opened with its interpreter would run.
+    let risk = paths.iter().find(|p| crate::send::kind(p) != "folder" && runs_code(p)).map(|p| tf!("öffnet {} mit {}", "opens {} with {}", p, app));
+    let step = Step::new(label, move || {
+        if let Some(p) = paths.iter().find(|p| !std::path::Path::new(p).exists()) {
+            return Err(tf!("{} nicht gefunden", "{} not found", p));
+        }
+        let (app, paths) = (app.clone(), paths.clone());
+        on_ui(move || unsafe {
+            let apps = crate::start::app_snapshot();
+            let id = find_app(apps.iter().map(|a| (a.id.as_str(), a.lower.as_str())), &app);
+            crate::start::release_later();
+            let id = id.ok_or_else(|| t!("App nicht gefunden", "app not found").to_string())?;
+            crate::send::open_with(&crate::send::Target::App(id), &paths).then_some(()).ok_or_else(|| t!("Die App nimmt keine Dateien an", "the app does not take files").to_string())
+        })?
+    });
+    Ok(match risk {
+        Some(r) => step.risky(r),
+        None => step,
+    })
+}
+
+fn terminal(v: &str) -> Result<Step, String> {
+    let path = v.trim_matches('"').to_string();
+    Ok(Step::new(format!("Terminal: {path}"), move || crate::send::terminal(&path).then_some(()).ok_or_else(|| t!("Ordner nicht gefunden", "folder not found").into())))
 }
 
 /// File types that run something when they are opened.
@@ -302,11 +339,11 @@ fn note(v: &str) -> Result<Step, String> {
 
 #[derive(Default)]
 struct Workflow {
-    description: String,
     steps: Vec<Step>,
     /// Stop at the first step that fails (`on_error = stop`).
     stop: bool,
     errors: Vec<String>,
+    info: Info,
 }
 
 impl Workflow {
@@ -315,7 +352,28 @@ impl Workflow {
     }
 }
 
-fn parse(text: &str) -> Workflow {
+/// Put the files a workflow was started with into a value: `{files}` all of
+/// them in quotes, `{file}` the first, `{folder}` its folder. In a command line
+/// every path is quoted.
+fn insert(key: &str, value: &str, files: &[String]) -> String {
+    let first = files.first().cloned().unwrap_or_default();
+    let mut out = value.to_string();
+    for (name, path) in [("{file}", first.clone()), ("{folder}", crate::send::folder_of(&first))] {
+        if key == "run" {
+            let quoted = crate::send::quote(&[path]);
+            out = out.replace(&format!("\"{name}\""), name).replace(name, &quoted);
+        } else {
+            out = out.replace(name, &path);
+        }
+    }
+    out.replace("{files}", &crate::send::quote(files))
+}
+
+fn takes_placeholders(key: &str, value: &str) -> bool {
+    ["folder", "file", "open_with", "terminal", "run"].contains(&key) && ["{file}", "{files}", "{folder}"].iter().any(|p| value.contains(p))
+}
+
+fn parse(text: &str, files: &[String]) -> Workflow {
     let mut w = Workflow::default();
     for (i, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
@@ -328,7 +386,15 @@ fn parse(text: &str) -> Workflow {
             continue;
         };
         match key.as_str() {
-            "description" => w.description = value.to_string(),
+            "description" => w.info.description = value.to_string(),
+            "for" => w.info.apps = value.to_ascii_lowercase().split([',', ' ']).filter(|s| !s.is_empty()).map(String::from).collect(),
+            "files" => {
+                w.info.needs_files = true;
+                w.info.kinds = value.to_ascii_lowercase().split([',', ' ']).filter(|s| !s.is_empty() && *s != "any").map(String::from).collect();
+                if w.info.kinds.iter().any(|k| k != "folder" && !k.starts_with('.')) {
+                    error(t!("„any“, „folder“ oder Endungen wie .png erwartet", "expected any, folder or extensions like .png").into());
+                }
+            }
             "on_error" => match value.to_ascii_lowercase().as_str() {
                 "stop" => w.stop = true,
                 "continue" => w.stop = false,
@@ -337,7 +403,11 @@ fn parse(text: &str) -> Workflow {
             _ => match ACTIONS.iter().find(|a| a.key == key) {
                 None => error(tf!("unbekannte Aktion „{}“", "unknown action \"{}\"", key)),
                 Some(_) if value.is_empty() => error(t!("Wert fehlt", "value is missing").into()),
-                Some(a) => match (a.parse)(value) {
+                Some(_) if takes_placeholders(&key, value) && files.is_empty() => {
+                    w.info.needs_files = true;
+                    w.steps.push(Step::new(value.to_string(), || Err(needs_files())));
+                }
+                Some(a) => match (a.parse)(&if takes_placeholders(&key, value) { w.info.needs_files = true; insert(&key, value, files) } else { value.to_string() }) {
                     Ok(s) => w.steps.push(s),
                     Err(e) => error(e),
                 },
@@ -347,9 +417,13 @@ fn parse(text: &str) -> Workflow {
     w
 }
 
-fn load(name: &str) -> Result<Workflow, String> {
+fn needs_files() -> String {
+    t!("Dieser Workflow braucht Dateien: auf eine freie Stelle der Leiste ziehen, oder kopieren und „Kopierte Dateien senden“ wählen", "This workflow needs files: drop them on a free part of the bar, or copy them and choose \"Send copied files\"").into()
+}
+
+fn load(name: &str, files: &[String]) -> Result<Workflow, String> {
     let text = WORKFLOWS.file(name).and_then(|p| std::fs::read_to_string(p).ok()).ok_or_else(|| crate::named::gone(name))?;
-    Ok(parse(&text))
+    Ok(parse(&text, files))
 }
 
 /// What the Command Center shows.
@@ -359,15 +433,34 @@ pub struct Info {
     pub description: String,
     /// What has to be confirmed before it runs.
     pub risks: Vec<String>,
+    /// Programs it belongs to (`for = code.exe`).
+    pub apps: Vec<String>,
+    /// Works on files; `kinds` empty = any (`files = .png .jpg`, `folder`).
+    pub needs_files: bool,
+    pub kinds: Vec<String>,
 }
 
-pub fn infos() -> Vec<Info> {
+impl Info {
+    /// Can it be started with files of these kinds?
+    pub fn takes(&self, kinds: &[String]) -> bool {
+        self.needs_files && !kinds.is_empty() && (self.kinds.is_empty() || kinds.iter().all(|k| self.kinds.contains(k)))
+    }
+
+    /// Does it belong to this program (path or file name)?
+    pub fn is_for(&self, exe: &str) -> bool {
+        let exe = exe.rsplit('\\').next().unwrap_or(exe).to_ascii_lowercase();
+        !exe.is_empty() && self.apps.contains(&exe)
+    }
+}
+
+/// All workflows, with what has to be confirmed for these files.
+pub fn infos(files: &[String]) -> Vec<Info> {
     WORKFLOWS
         .all()
         .into_iter()
         .filter_map(|name| {
-            let w = load(&name).ok()?;
-            Some(Info { risks: w.risks(), description: w.description, name })
+            let w = load(&name, files).ok()?;
+            Some(Info { risks: w.risks(), name, ..w.info })
         })
         .collect()
 }
@@ -426,6 +519,23 @@ pub fn run_calls() {
     }
 }
 
+/// Run `f` on the UI thread soon.
+pub fn later(f: impl FnOnce() + 'static) {
+    thread_local! {
+        static SOON: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    // Only for callers that are on the UI thread already: `f` need not be `Send`.
+    SOON.with(|s| s.borrow_mut().push(Box::new(f)));
+    if let Ok(mut c) = CALLS.lock() {
+        c.push(Box::new(|| {
+            for f in SOON.with(|s| std::mem::take(&mut *s.borrow_mut())) {
+                f();
+            }
+        }));
+    }
+    unsafe { PostMessageW(crate::bar::hwnd(), crate::bar::WM_BAR_CALL, 0, 0) };
+}
+
 /// Run `f` on the UI thread and wait for it. The UI thread never waits for a
 /// workflow, so this cannot deadlock.
 fn on_ui<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
@@ -442,9 +552,9 @@ fn on_ui<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R,
 /// Start from the bar menu or a shortcut. If something has to be confirmed,
 /// the Command Center opens with the workflow and asks.
 pub unsafe fn start_or_ask(name: &str) {
-    let result = load(name).and_then(|w| {
-        if w.risks().is_empty() {
-            return start(name, &[]);
+    let result = load(name, &[]).and_then(|w| {
+        if w.risks().is_empty() || w.info.needs_files {
+            return start(name, &[], &[]);
         }
         crate::command::open_with(&format!("workflow {name}"));
         Ok(())
@@ -454,9 +564,13 @@ pub unsafe fn start_or_ask(name: &str) {
     }
 }
 
-/// Start a workflow. `confirmed`: the risks the user has agreed to.
-pub fn start(name: &str, confirmed: &[String]) -> Result<(), String> {
-    let w = load(name)?;
+/// Start a workflow, with files if it works on some. `confirmed`: the risks
+/// the user has agreed to.
+pub fn start(name: &str, confirmed: &[String], files: &[String]) -> Result<(), String> {
+    let w = load(name, files)?;
+    if w.info.needs_files && files.is_empty() {
+        return Err(needs_files());
+    }
     if w.risks() != confirmed {
         return Err(t!("Der Workflow wurde geändert, bitte noch einmal starten", "The workflow has changed, please start it again").into());
     }
@@ -539,7 +653,7 @@ fn header() -> String {
     for a in ACTIONS {
         s.push_str(&format!("#   {:<12} = {}\n", a.key, a.help));
     }
-    s.push_str("#\n#   description  = shown in the Command Center\n#   on_error     = stop / continue (default: continue)\n\n");
+    s.push_str("#\n# To work on files dropped on the bar or copied in File Explorer, write {files}, {file} (the first)\n# or {folder} (its folder) in open_with, terminal, folder, file or run.\n#\n#   files        = any, folder or .png .jpg: offered only for these\n#   for          = code.exe: also in the right-click menu of this app\n#   description  = shown in the Command Center\n#   on_error     = stop / continue (default: continue)\n\n");
     s
 }
 
@@ -576,6 +690,15 @@ const EXAMPLES: &[(&str, &str)] = &[
          # url = https://github.com\n\
          place = left | code.exe\n\
          place = right | windowsterminal.exe\n",
+    ),
+    (
+        "Open Project",
+        "description = Folder with editor and terminal\n\
+         files = folder\n\
+         for = code.exe\n\
+         folder = {folder}\n\
+         open_with = Visual Studio Code | {folder}\n\
+         terminal = {folder}\n",
     ),
     (
         "Meeting Mode",
@@ -626,8 +749,8 @@ mod tests {
 
     #[test]
     fn file_is_read_with_errors_by_line() {
-        let w = parse("\u{feff}# c\ndescription = Test it\nurl = https://example.com/?a=b\nURL = file:///c:/x.exe\nvolume = 130\nwait = 1.5\nnonsense\nfly = 3\nmute =\nmute = maybe\nplace = left | code.exe\nplace = nowhere | code.exe\non_error = stop\n");
-        assert_eq!(w.description, "Test it");
+        let w = parse("\u{feff}# c\ndescription = Test it\nurl = https://example.com/?a=b\nURL = file:///c:/x.exe\nvolume = 130\nwait = 1.5\nnonsense\nfly = 3\nmute =\nmute = maybe\nplace = left | code.exe\nplace = nowhere | code.exe\non_error = stop\n", &[]);
+        assert_eq!(w.info.description, "Test it");
         assert_eq!(w.steps.len(), 3);
         assert_eq!(w.steps[0].label, "https://example.com/?a=b");
         assert!(w.stop);
@@ -638,7 +761,7 @@ mod tests {
     #[test]
     fn programs_and_closing_need_confirmation() {
         let risks = |t: &str| {
-            let w = parse(t);
+            let w = parse(t, &[]);
             assert!(w.errors.is_empty(), "{:?}", w.errors);
             w.risks().len()
         };
@@ -648,19 +771,40 @@ mod tests {
         for t in ["app = Paint", "folder = C:\\Windows", "url = https://example.com", "file = C:\\a\\notes.txt", "volume = 3", "minimize = all", "settings = quiethours"] {
             assert_eq!(risks(t), 0, "{t}");
         }
-        assert!(!parse("close = *.exe").errors.is_empty());
-        assert!(!parse("settings = display&calc").errors.is_empty());
+        assert!(!parse("close = *.exe", &[]).errors.is_empty());
+        assert!(!parse("settings = display&calc", &[]).errors.is_empty());
     }
 
     #[test]
     fn examples_and_header_are_valid() {
-        assert!(parse(&header()).errors.is_empty() && parse(&header()).steps.is_empty());
+        assert!(parse(&header(), &[]).errors.is_empty() && parse(&header(), &[]).steps.is_empty());
         for (name, body) in EXAMPLES {
-            let w = parse(body);
+            let w = parse(body, &[]);
             assert!(w.errors.is_empty(), "{name}: {:?}", w.errors);
-            assert!(!w.steps.is_empty() && !w.description.is_empty() && w.risks().is_empty());
+            assert!(!w.steps.is_empty() && !w.info.description.is_empty() && w.risks().is_empty());
             assert!(crate::named::valid_name(name).is_ok());
         }
+    }
+
+    #[test]
+    fn files_are_put_into_the_steps() {
+        let files = ["\\\\s\\d\\a b.txt".to_string(), "\\\\s\\d\\c.txt".to_string()];
+        assert_eq!(insert("run", "x.exe {file} -d \"{folder}\"", &files), "x.exe \"\\\\s\\d\\a b.txt\" -d \"\\\\s\\d\\.\"");
+        assert_eq!(insert("open_with", "Paint | {files}", &files), "Paint | \"\\\\s\\d\\a b.txt\" \"\\\\s\\d\\c.txt\"");
+        let text = "files = .txt\nopen_with = Paint | {files}\nrun = x.exe {file}\nfor = Code.exe\n";
+        let w = parse(text, &files);
+        assert!(w.errors.is_empty(), "{:?}", w.errors);
+        // The command line is confirmed with the real names in it.
+        assert_eq!(w.risks().len(), 1);
+        assert!(w.risks()[0].contains("a b.txt"));
+        assert!(w.info.takes(&[".txt".into()]) && !w.info.takes(&[".txt".into(), ".png".into()]) && !w.info.takes(&[]));
+        assert!(w.info.is_for("c:\\x\\code.exe") && !w.info.is_for("x.exe") && !w.info.is_for(""));
+        // A script is confirmed even if it is only opened.
+        assert_eq!(parse("open_with = Paint | {file}", &["\\\\s\\d\\a.ps1".into()]).risks().len(), 1);
+        // Without files it can be listed but not run.
+        let w = parse(text, &[]);
+        assert!(w.info.needs_files && w.errors.is_empty() && (w.steps[0].run)().is_err());
+        assert!(!parse("files = png", &[]).errors.is_empty());
     }
 
     #[test]

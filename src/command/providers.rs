@@ -362,7 +362,7 @@ impl Workflows {
             category: Category::Workflow,
             glyph: "\u{E768}",
             icon: None,
-            action: Action::Workflow(w.name.clone(), w.risks.clone()),
+            action: Action::Workflow(w.name.clone(), w.risks.clone(), Default::default()),
         }
     }
 
@@ -646,8 +646,23 @@ impl Files {
     }
 }
 
+impl Files {
+    fn send_copied() -> Command {
+        Command { id: None, title: t!("Kopierte Dateien senden …", "Send copied files…").into(), detail: t!("App oder Workflow wählen", "choose an app or workflow").into(), category: Category::File, glyph: "\u{E724}", icon: None, action: Action::SendCopied }
+    }
+}
+
 impl Provider for Files {
+    fn suggest(&self, data: &Data, out: &mut Vec<Command>) {
+        out.extend(data.copied.then(Files::send_copied));
+    }
+
     fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        if data.copied {
+            if let Some(score) = fuzzy::best(["send copied files", "open copied files with", "kopierte dateien senden", "kopierte dateien öffnen mit"], &query.lower) {
+                out.push(Hit { score, command: Files::send_copied() });
+            }
+        }
         if data.private {
             return;
         }

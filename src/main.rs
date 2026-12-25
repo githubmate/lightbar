@@ -39,6 +39,7 @@ mod paste;
 mod qsys;
 mod quick;
 mod sysicons;
+mod send;
 mod settings;
 mod shell;
 mod shellkeys;

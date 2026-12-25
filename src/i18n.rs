@@ -167,6 +167,7 @@ mod tests {
         ("preview.rs", include_str!("preview.rs")),
         ("quick.rs", include_str!("quick.rs")),
         ("shell.rs", include_str!("shell.rs")),
+        ("send.rs", include_str!("send.rs")),
         ("start.rs", include_str!("start.rs")),
         ("status.rs", include_str!("status.rs")),
         ("tray.rs", include_str!("tray.rs")),

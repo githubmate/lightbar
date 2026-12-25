@@ -15,13 +15,13 @@
 //! Everything works offline. The AI provider only appears when the user has
 //! set up the assistant, and then only hands the question to it.
 
-mod fuzzy;
+pub mod fuzzy;
 pub mod history;
 mod providers;
 pub use providers::timeline_controls;
 mod ui;
 
-pub use ui::{open_timeline, open_with, toggle_timeline, set, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
+pub use ui::{open_timeline, open_with, send_files, toggle_timeline, set, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
 
 /// Section a command is listed under. The order breaks ties between sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -29,6 +29,7 @@ pub enum Category {
     Recent,
     App,
     Window,
+    OpenWith,
     Workflow,
     Workspace,
     System,
@@ -45,6 +46,7 @@ impl Category {
             Category::Recent => t!("Zuletzt verwendet", "Recent"),
             Category::App => t!("Apps", "Apps"),
             Category::Window => t!("Offene Fenster", "Open windows"),
+            Category::OpenWith => t!("Öffnen mit", "Open with"),
             Category::Workflow => t!("Workflows", "Workflows"),
             Category::Workspace => t!("Arbeitsbereiche", "Workspaces"),
             Category::System => t!("System", "System"),
@@ -90,7 +92,7 @@ pub enum Action {
     Rename(Kind, String, String),
     Edit(Kind, String),
     /// Workflow and what the user has to confirm before it runs.
-    Workflow(String, Vec<String>),
+    Workflow(String, Vec<String>, crate::send::Paths),
     CancelWorkflow,
     NewWorkflow(String),
     ExampleWorkflows,
@@ -114,6 +116,14 @@ pub enum Action {
     Presentation(bool),
     EditShortcuts,
     ClearHistory,
+    /// Files for an app ("Send to" page).
+    OpenWith(crate::send::Target, crate::send::Paths),
+    ChooseApp(String),
+    ShowInFolder(String),
+    Terminal(String),
+    CopyPaths(crate::send::Paths),
+    /// "Send to" page with the files copied in File Explorer.
+    SendCopied,
     /// Open the activity timeline with this search.
     Timeline(String),
     /// Entry of the timeline: its window, or its program.
@@ -133,7 +143,7 @@ impl Action {
         match self {
             Action::Power(id) => crate::menus::ends_session(*id),
             Action::Delete(..) | Action::SaveWorkspace { replace: true, .. } | Action::ClearActivity => true,
-            Action::Workflow(_, risks) => !risks.is_empty(),
+            Action::Workflow(_, risks, _) => !risks.is_empty(),
             _ => false,
         }
     }
@@ -155,6 +165,7 @@ impl Action {
                 | Action::Presentation(_)
                 | Action::ClearHistory
                 | Action::Timeline(_)
+                | Action::SendCopied
                 | Action::TimelineByApp(_)
                 | Action::ActivityOn(_)
                 | Action::ActivityPause(_)
@@ -285,6 +296,8 @@ pub struct Data {
     pub windows: Vec<WindowInfo>,
     pub workspaces: Vec<String>,
     pub workflows: Vec<crate::workflow::Info>,
+    /// There are copied files on the clipboard.
+    pub copied: bool,
     /// The activity timeline is switched on; paused.
     pub activity: bool,
     pub activity_paused: bool,
@@ -376,6 +389,11 @@ fn overview(data: &Data) -> Groups {
 
 /// Sort into sections: sections by their best hit, commands by score, then the
 /// shorter title. The same action is listed once.
+/// "Send to" page: what can be done with these files.
+pub fn file_results(data: &Data, items: &crate::send::Items, handlers: &[crate::send::Handler], text: &str) -> Groups {
+    group(crate::send::commands(data, items, handlers, text).into_iter().map(|(score, command)| Hit { score, command }).collect())
+}
+
 fn group(mut hits: Vec<Hit>) -> Groups {
     hits.sort_by(|a, b| b.score.cmp(&a.score).then(a.command.category.cmp(&b.command.category)).then(a.command.title.len().cmp(&b.command.title.len())));
     let mut groups: Groups = Vec::new();
@@ -598,10 +616,10 @@ mod tests {
 
     #[test]
     fn workflows_start_ask_and_stop() {
-        let info = |name: &str, risks: &[&str]| crate::workflow::Info { name: name.into(), description: String::new(), risks: risks.iter().map(|r| r.to_string()).collect() };
+        let info = |name: &str, risks: &[&str]| crate::workflow::Info { name: name.into(), description: String::new(), risks: risks.iter().map(|r| r.to_string()).collect(), ..Default::default() };
         let mut d = Data { workflows: vec![info("Coding Mode", &[]), info("Backup", &["runs backup.cmd"])], ..Default::default() };
         let first = |d: &Data, t: &str| results(d, t).first().map(|(_, v)| v[0].action.clone()).unwrap();
-        assert_eq!(first(&d, "workflow coding"), Action::Workflow("Coding Mode".into(), vec![]));
+        assert_eq!(first(&d, "workflow coding"), Action::Workflow("Coding Mode".into(), vec![], Default::default()));
         assert!(!first(&d, "workflow coding").needs_confirmation());
         assert!(first(&d, "backup").needs_confirmation());
         assert_eq!(first(&d, "new workflow Evening"), Action::NewWorkflow("Evening".into()));

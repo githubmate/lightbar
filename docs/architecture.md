@@ -79,11 +79,21 @@ Decisions:
 - **Going back** to an entry activates its window, another window of the program, or starts the program. The document or page itself is not reopened, because apps do not expose it.
 - Lightbar does not check whether someone is at the PC: the time runs until another window comes to the front, the PC is locked or goes to sleep.
 
+## Milestone 5: Cross-app actions
+
+`send.rs` hands files to apps; `dragdrop.rs` decides what the bar accepts. Lightbar passes on paths and never opens, moves or deletes the files.
+
+- **Drop on an app button**: the app opens the files, running or not. Resting on the button for half a second still brings its window to the front, to drop them there.
+- **Drop on a free part of the bar**: the Command Center opens a "Send to" page with the apps Windows recommends for the type (`SHAssocEnumHandlers`), every other app by typing, matching workflows, and a few file commands. Copied files and a file found in the Command Center (Ctrl+O) lead to the same page, so it works without a mouse.
+- **Only copy or link** is offered to the source of a drag, never move, because the source would then delete the files.
+- **Consoles and script hosts** (`runs_files`) take nothing by dropping or searching, because they would run the file. File Explorer takes only folders.
+- **Workflows are the extension point.** `files = .png .jpg` offers one for files, `for = code.exe` puts it into the right-click menu of an app, and `{files}`, `{file}` and `{folder}` stand for what was dropped. A program can add an action by putting such a file into the workflows folder. Nothing in it runs without the user choosing it, and command lines, with the real paths in them, are confirmed every time.
+- Lightbar does not read app data and has no integrations of its own with particular apps.
+
 ## Plan for the next milestones
 
 Each is its own commit and leaves the earlier features working.
 
-5. **Cross-app actions**: actions for dropped or copied files, links and text, through Windows' own file associations.
 6. **Contextual taskbar**: fixed, visible rules (which buttons for which app). It shows buttons and never starts anything by itself.
 
 ## Limits

@@ -253,7 +253,7 @@ unsafe fn activate(aumid: &str) -> bool {
 }
 
 /// (Programm, Argumente) einer Desktop-App aus dem Katalog.
-unsafe fn desktop_target(id: &str) -> Option<(String, String)> {
+pub(crate) unsafe fn desktop_target(id: &str) -> Option<(String, String)> {
     use windows::Win32::Storage::EnhancedStorage::PKEY_Link_Arguments;
     let item: Option<IShellItem2> = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{id}")), None::<&IBindCtx>).ok();
     let prop = |key| -> Option<String> {

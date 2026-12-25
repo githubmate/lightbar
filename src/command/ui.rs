@@ -112,12 +112,17 @@ enum Page {
     Commands,
     /// The activity timeline, grouped by time or by program.
     Timeline { by_app: bool },
+    /// What can be done with `State::items`.
+    Send,
 }
 
 struct State {
     page: Page,
     /// Recorded activities while the timeline is shown.
     activity: Vec<crate::activity::Entry>,
+    /// Files to send, and the apps registered for them.
+    items: crate::send::Items,
+    handlers: Vec<crate::send::Handler>,
     /// Headings of the timeline; commands use the name of their section.
     headings: Vec<String>,
     dpi: u32,
@@ -264,6 +269,10 @@ fn refresh(st: &mut State, keep: bool) {
             st.headings.clear();
             st.groups = super::results(&st.data, &st.text);
         }
+        Page::Send => {
+            st.headings.clear();
+            st.groups = super::file_results(&st.data, &st.items, &st.handlers, &st.text);
+        }
         Page::Timeline { by_app } => {
             // Presentation mode: nothing personal on screen.
             let mut list = if st.data.private { Vec::new() } else { crate::activity::sections(&st.activity, &st.text, by_app, crate::activity::today()) };
@@ -321,7 +330,8 @@ unsafe fn quick_data() -> Data {
         shell: crate::shellmode::active(),
         ai: crate::ai::enabled(),
         workspaces: crate::named::WORKSPACES.all(),
-        workflows: crate::workflow::infos(),
+        workflows: crate::workflow::infos(&[]),
+        copied: crate::send::copied(),
         running: crate::workflow::status(),
         activity: crate::settings::get().activity,
         activity_paused: crate::settings::get().activity_paused,
@@ -354,6 +364,7 @@ pub unsafe fn open_with(text: &str) {
         open();
     }
     with(|st| {
+        st.page = Page::Commands;
         st.text = text.to_string();
         st.select_all = false;
         refresh(st, false);
@@ -371,15 +382,37 @@ pub unsafe fn open_timeline(text: &str) {
 
 /// Win+Alt+Y: open the timeline, or close it.
 pub unsafe fn toggle_timeline() {
-    if visible() && with(|st| st.page != Page::Commands) == Some(true) {
+    if visible() && with(|st| matches!(st.page, Page::Timeline { .. })) == Some(true) {
         close(true);
     } else {
         open_timeline("");
     }
 }
 
+/// Show what can be done with these files (dropped on the bar, copied).
+pub unsafe fn send_files(items: crate::send::Items) {
+    if items.paths.is_empty() {
+        return;
+    }
+    if !visible() {
+        open();
+    }
+    let handlers = match items.kinds.as_slice() {
+        [kind] => crate::send::handlers(kind),
+        // Different types have no app in common that Windows would name.
+        _ => Vec::new(),
+    };
+    let workflows = crate::workflow::infos(&items.paths);
+    with(|st| {
+        st.items = items;
+        st.handlers = handlers;
+        st.data.workflows = workflows;
+    });
+    show_page(Page::Send, "");
+}
+
 unsafe fn show_page(page: Page, text: &str) {
-    let entries = if page == Page::Commands { Vec::new() } else { crate::activity::load() };
+    let entries = if matches!(page, Page::Timeline { .. }) { crate::activity::load() } else { Vec::new() };
     with(|st| {
         st.page = page;
         st.activity = entries;
@@ -441,6 +474,8 @@ unsafe fn open() {
     let mut st = State {
         page: Page::Commands,
         activity: Vec::new(),
+        items: Default::default(),
+        handlers: Vec::new(),
         headings: Vec::new(),
         dpi,
         fonts: Fonts::new(dpi),
@@ -520,7 +555,7 @@ unsafe fn run_selected(h: HWND, admin: bool) {
             st.confirm = true;
             st.moved = true;
             let what = match &c.action {
-                Action::Workflow(name, risks) => format!("{name} – {}", risks.join(", ")),
+                Action::Workflow(name, risks, _) => format!("{name} – {}", risks.join(", ")),
                 _ => c.title.clone(),
             };
             st.status = Some((tf!("Zum Bestätigen noch einmal Enter: {}", "Press Enter again to confirm: {}", what), true));
@@ -538,6 +573,10 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         show_page(Page::Timeline { by_app: false }, text);
         return;
     }
+    if c.action == Action::SendCopied {
+        send_files(crate::send::Items::new(crate::send::copied_files()));
+        return;
+    }
     if c.action.stays_open() {
         let status = adjust(&c.action);
         // Read outside the borrow: these calls may dispatch messages.
@@ -547,11 +586,11 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::Delete(..) | Action::Rename(..) | Action::AddToWorkspace(_) | Action::CancelWorkflow | Action::ExampleWorkflows | Action::TimelineByApp(_) | Action::ActivityOn(_) | Action::ActivityPause(_) | Action::ClearActivity);
         if manages {
             data.workspaces = crate::named::WORKSPACES.all();
-            data.workflows = crate::workflow::infos();
+            data.workflows = crate::workflow::infos(&[]);
             data.running = crate::workflow::status();
             let s = crate::settings::get();
             (data.activity, data.activity_paused) = (s.activity, s.activity_paused);
-            let timeline = with(|st| st.page != Page::Commands).unwrap_or(false);
+            let timeline = with(|st| matches!(st.page, Page::Timeline { .. })).unwrap_or(false);
             let entries = if timeline { crate::activity::load() } else { Vec::new() };
             with(|st| st.activity = entries);
         }
@@ -738,8 +777,21 @@ unsafe fn execute(a: Action, admin: bool) {
             }
         }
         Action::Edit(kind, name) => kind.store().edit(&name),
-        Action::Workflow(name, risks) => {
-            if let Err(e) = crate::workflow::start(&name, &risks) {
+        Action::OpenWith(target, files) => {
+            if !crate::send::open_with(&target, &files) {
+                crate::notice::show(t!("Öffnen mit", "Open with"), t!("Die App hat die Dateien nicht angenommen", "The app did not take the files"));
+            }
+        }
+        Action::ChooseApp(p) => crate::send::choose_app(p),
+        Action::ShowInFolder(p) => crate::send::show_in_folder(&p),
+        Action::Terminal(p) => {
+            if !crate::send::terminal(&p) {
+                crate::notice::show("Terminal", t!("Der Ordner ließ sich nicht öffnen", "The folder could not be opened"));
+            }
+        }
+        Action::CopyPaths(files) => set_clipboard_text(crate::bar::hwnd(), &files.join("\r\n")),
+        Action::Workflow(name, risks, files) => {
+            if let Err(e) = crate::workflow::start(&name, &risks, &files) {
                 crate::notice::show(&name, &e);
             }
         }
@@ -776,6 +828,7 @@ unsafe fn execute(a: Action, admin: bool) {
         | Action::ExampleWorkflows
         | Action::AddToWorkspace(_)
         | Action::Timeline(_)
+        | Action::SendCopied
         | Action::TimelineByApp(_)
         | Action::ActivityOn(_)
         | Action::ActivityPause(_)
@@ -860,6 +913,7 @@ unsafe fn on_key(h: HWND, vk: u16) -> bool {
         const A: u16 = b'A' as u16;
         const C: u16 = b'C' as u16;
         const G: u16 = b'G' as u16;
+        const O: u16 = b'O' as u16;
         const V: u16 = b'V' as u16;
         const X: u16 = b'X' as u16;
         match vk {
@@ -887,6 +941,16 @@ unsafe fn on_key(h: HWND, vk: u16) -> bool {
                 });
             }
             VK_BACK => edit(h, |t, all| if all { t.clear() } else { crate::start::delete_word(t) }),
+            // Send the selected file to an app.
+            O => {
+                let path = with(|st| match nth(&st.groups, st.sel).map(|c| &c.action) {
+                    Some(Action::Path(p)) if !p.to_lowercase().ends_with(".lnk") => Some(p.clone()),
+                    _ => None,
+                });
+                if let Some(p) = path.flatten() {
+                    send_files(crate::send::Items::new(vec![p]));
+                }
+            }
             VK_RETURN => run_selected(h, true),
             G => {
                 with(|st| {
@@ -959,8 +1023,12 @@ unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
     let tr = RECT { left: px(d, 56), right: w - px(d, 20), ..field };
     let tw = text_width(dc, &st.text, f.input);
     if st.text.is_empty() {
-        let hint = if st.page == Page::Commands { t!("App, Datei, Einstellung oder Befehl suchen", "Search apps, files, settings and commands") } else { t!("Aktivitätsverlauf durchsuchen", "Search the activity timeline") };
-        text(dc, hint, &tr, f.input, DIM, LINE);
+        let hint = match st.page {
+            Page::Commands => t!("App, Datei, Einstellung oder Befehl suchen", "Search apps, files, settings and commands").to_string(),
+            Page::Timeline { .. } => t!("Aktivitätsverlauf durchsuchen", "Search the activity timeline").to_string(),
+            Page::Send => tf!("{} senden an …", "Send {} to…", st.items.label()),
+        };
+        text(dc, &hint, &tr, f.input, DIM, LINE);
     } else {
         if st.select_all {
             let sel = RECT { left: tr.left - px(d, 1), top: field.top + px(d, 16), right: tr.left + tw.min(tr.right - tr.left) + px(d, 1), bottom: field.bottom - px(d, 16) };
@@ -986,8 +1054,11 @@ unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
         Some((s, warn)) => text(dc, s, &fr, f.small, if *warn { rgb(255, 185, 0) } else { accent() }, LINE),
         None => {
             let app = nth(&st.groups, st.sel).is_some_and(|c| matches!(c.action, Action::App(_)));
+            let file = nth(&st.groups, st.sel).is_some_and(|c| matches!(&c.action, Action::Path(p) if !p.to_lowercase().ends_with(".lnk")));
             let keys = if app {
                 t!("Enter öffnen   Strg+Enter als Administrator   Esc zurück", "Enter open   Ctrl+Enter run as administrator   Esc back")
+            } else if file {
+                t!("Enter öffnen   Strg+O senden an   Esc zurück", "Enter open   Ctrl+O send to   Esc back")
             } else {
                 t!("Enter ausführen   Tab nächster Bereich   Esc zurück", "Enter run   Tab next section   Esc back")
             };
@@ -1097,7 +1168,7 @@ pub fn ui_nodes() -> Vec<UiNode> {
             if !c.detail.is_empty() {
                 name = format!("{name}, {}", c.detail);
             }
-            if st.page == Page::Commands {
+            if !matches!(st.page, Page::Timeline { .. }) {
                 name = format!("{name}, {}", c.category.label());
             }
             if st.confirm && n == st.sel {
@@ -1427,6 +1498,8 @@ mod tests {
             let mut st = State {
                 page: Page::Commands,
                 activity: Vec::new(),
+        items: Default::default(),
+        handlers: Vec::new(),
                 headings: Vec::new(),
                 dpi,
                 fonts: Fonts::new(dpi),

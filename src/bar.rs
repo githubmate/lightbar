@@ -1519,11 +1519,6 @@ fn launch_via(key: &str, exe: Option<&str>, in_catalog: impl FnOnce(&str) -> boo
     }
 }
 
-/// Argumente für Dateien (in Anführungszeichen, durch Leerzeichen getrennt).
-fn quote_args(files: &[String]) -> String {
-    files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ")
-}
-
 /// App starten – `admin` als Administrator ("runas"), `files` zum Öffnen.
 unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
     let verb = if admin { "runas" } else { "open" };
@@ -1540,7 +1535,7 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
             }
         }
         Some(LaunchVia::Exe) => {
-            let args = quote_args(files);
+            let args = crate::send::quote(files);
             match exe.and_then(resolve_launch) {
                 Some(LaunchTarget::Squirrel { update, exe_name, .. }) => {
                     let mut a = format!("--processStart \"{exe_name}\"");
@@ -1565,7 +1560,7 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
 }
 
 /// Dateien mit einer Paket-App öffnen (IApplicationActivationManager).
-unsafe fn activate_for_files(id: &str, files: &[String]) {
+pub(crate) unsafe fn activate_for_files(id: &str, files: &[String]) -> bool {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::*;
@@ -1580,9 +1575,21 @@ unsafe fn activate_for_files(id: &str, files: &[String]) {
     for p in pidls {
         ILFree(Some(p));
     }
-    if let Err(e) = result {
+    if let Err(e) = &result {
         log(&format!("Dateien nicht mit {id} geöffnet: {e:?}"));
     }
+    result.is_ok()
+}
+
+/// Can files be handed to this app? Programs that would run them are left out,
+/// File Explorer only takes folders.
+unsafe fn takes_files(g: &Group, items: &crate::send::Items) -> bool {
+    let exe = g.exe.clone().or_else(|| g.windows.first().and_then(|&h| exe_of(h))).unwrap_or_default();
+    !items.paths.is_empty()
+        && !g.key.starts_with("hwnd:")
+        && !crate::send::runs_files(&exe)
+        && (!exe.ends_with("\\explorer.exe") || items.folders_only())
+        && launch_via(&g.key, g.exe.as_deref(), |id| in_apps_folder(id)).is_some()
 }
 
 /// Wessen Sprungliste zu einer Gruppe gehört: ausdrückliche AppUserModelID
@@ -1780,7 +1787,28 @@ unsafe fn task_menu(hwnd: HWND, g: Group) {
             items.push(Item::Cmd(3, t!("Alle Fenster schließen", "Close all windows")));
         }
     }
+    // Workflows made for this app (`for = program.exe`).
+    let exe = g.exe.clone().or_else(|| g.windows.first().and_then(|&h| exe_of(h))).unwrap_or_default();
+    let workflows: Vec<String> = crate::workflow::infos(&[]).into_iter().filter(|w| w.is_for(&exe)).map(|w| w.name).take(8).collect();
+    if !workflows.is_empty() {
+        items.push(Item::Sep);
+        items.extend(workflows.iter().enumerate().map(|(i, w)| Item::Cmd(1000 + i, w)));
+    }
+    // The clipboard is read only when this is chosen.
+    if crate::send::copied() && !exe.is_empty() && !crate::send::runs_files(&exe) && !g.key.starts_with("hwnd:") {
+        items.push(Item::Sep);
+        items.push(Item::Cmd(4, t!("Kopierte Dateien hiermit öffnen", "Open copied files with this app")));
+    }
     match menus::popup(hwnd, &items) {
+        4 => {
+            let files = crate::send::Items::new(crate::send::copied_files());
+            if takes_files(&g, &files) {
+                launch_with(&g, false, &files.paths);
+            } else {
+                crate::notice::show(&name, t!("Diese Dateien kann die App nicht annehmen", "The app cannot take these files"));
+            }
+        }
+        id if (1000..1000 + workflows.len()).contains(&id) => crate::workflow::start_or_ask(&workflows[id - 1000]),
         1 => launch(&g),
         2 => match pin {
             Some(p) => toggle_key(&p, None, None),
@@ -6483,7 +6511,6 @@ mod tests {
         assert_eq!(launch_via("aumid:Custom", Some(r"c:\custom.exe"), |_| false), Some(LaunchVia::Exe));
         assert_eq!(launch_via(r"exe:c:\x.exe", Some(r"c:\x.exe"), |_| true), Some(LaunchVia::Exe));
         assert_eq!(launch_via("hwnd:1", None, |_| true), None);
-        assert_eq!(quote_args(&[r"C:\a b.txt".into(), r"C:\c.txt".into()]), r#""C:\a b.txt" "C:\c.txt""#);
     }
 
     #[test]
