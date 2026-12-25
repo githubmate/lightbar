@@ -3,6 +3,8 @@
 //! zeichnet, wir kopieren nichts), dazu Icon, Titel und Schließen-Knopf.
 //!
 //! Klick auf eine Miniatur aktiviert das Fenster, Mittelklick oder X schließt es.
+//! Die Vorschau bleibt dabei offen: Sobald ein Fenster wirklich weg ist, meldet
+//! die Leiste das (`sync`) und die übrigen Kacheln rücken nach.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -50,6 +52,14 @@ struct State {
     icons: HFONT,
     mouse: (i32, i32),
     tracking: bool,
+    /// Fenster der Kachel, auf der eine Maustaste gedrückt wurde. Kacheln können
+    /// bis zum Loslassen nachrücken – dann darf es nicht das nächste treffen.
+    pressed: HWND,
+    /// Raster und Platz der offenen Vorschau, zum Nachrücken in `sync`.
+    cols: i32,
+    cell: (i32, i32),
+    pos: (i32, i32),
+    anchor: RECT,
 }
 
 thread_local! {
@@ -156,6 +166,7 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
     }
     let w = cell_w * cols;
     let hgt = row_h * rows;
+    let (x, y) = crate::display::place_near(anchor, w, hgt, px(dpi, 8), crate::display::Along::Center);
 
     with(|s| {
         if s.dpi != dpi {
@@ -173,9 +184,13 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
             DestroyIcon(old);
         }
         s.items = items;
+        s.pressed = null_mut();
+        s.cols = cols;
+        s.cell = (cell_w, row_h);
+        s.pos = (x, y);
+        s.anchor = anchor;
     });
 
-    let (x, y) = crate::display::place_near(anchor, w, hgt, px(dpi, 8), crate::display::Along::Center);
     // Beim Wechsel zwischen Buttons nur verschieben, sonst einblenden.
     if visible() {
         SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -183,6 +198,12 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
         crate::anim::pop_in(h, x, y, w, hgt, crate::display::pop_offset(px(dpi, 12)));
     }
 
+    place_thumbs();
+    InvalidateRect(h, null(), 0);
+}
+
+/// Live-Miniaturen an ihre Plätze (`thumb_rect`) setzen.
+unsafe fn place_thumbs() {
     with(|s| {
         for item in &s.items {
             if item.thumb == 0 {
@@ -199,6 +220,96 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
             DwmUpdateThumbnailProperties(item.thumb, &props);
         }
     });
+}
+
+/// Spalten und Zeilen für `n` Kacheln bei höchstens `cols` Spalten.
+fn grid(n: i32, cols: i32) -> (i32, i32) {
+    let cols = n.min(cols).max(1);
+    (cols, (n + cols - 1) / cols)
+}
+
+/// Um wie viele Kacheln (Spalten, Zeilen) die Vorschau nach dem Schrumpfen auf
+/// `new` rücken muss, damit unter der Maus (Client-Koordinaten) weiter eine
+/// Kachel liegt: 0, solange ihr Platz im neuen Raster noch da ist.
+fn shift(mouse: (i32, i32), cell: (i32, i32), new: (i32, i32)) -> (i32, i32) {
+    let (c, r) = (mouse.0 / cell.0.max(1), mouse.1 / cell.1.max(1));
+    ((c - new.0 + 1).max(0), (r - new.1 + 1).max(0))
+}
+
+/// Die Fensterliste der Leiste hat sich geändert: Kacheln geschlossener Fenster
+/// entfernen, die übrigen nachrücken lassen; nach dem letzten Fenster schließen.
+/// Kachelgröße und Platz unter der Maus bleiben, so lassen sich mehrere Fenster
+/// nacheinander schließen, ohne die Maus zu bewegen.
+pub unsafe fn sync(open: &[HWND]) {
+    if !visible() {
+        return;
+    }
+    let h = hwnd();
+    let mut cursor: POINT = zeroed();
+    GetCursorPos(&mut cursor);
+    let Some((gone, moved)) = with(|s| {
+        let before = s.items.len() as i32;
+        let mut gone = Vec::new();
+        let mut slot = 0;
+        let (old_cols, (cw, ch)) = (s.cols, s.cell);
+        let left = s.items.iter().filter(|i| open.contains(&i.target)).count() as i32;
+        if left == before {
+            return (gone, None);
+        }
+        let (cols, rows) = grid(left, old_cols);
+        let mut old_slot = 0;
+        s.items.retain_mut(|item| {
+            let from = old_slot;
+            old_slot += 1;
+            if !open.contains(&item.target) {
+                gone.push(item.thumb);
+                return false;
+            }
+            let (dx, dy) = ((slot % cols - from % old_cols) * cw, (slot / cols - from / old_cols) * ch);
+            slot += 1;
+            for r in [&mut item.cell, &mut item.thumb_rect, &mut item.close_rect] {
+                r.left += dx;
+                r.right += dx;
+                r.top += dy;
+                r.bottom += dy;
+            }
+            true
+        });
+        if left == 0 {
+            return (gone, None);
+        }
+        let (w, hgt) = (cols * cw, rows * ch);
+        let (_, old_rows) = grid(before, old_cols);
+        let m = (cursor.x - s.pos.0, cursor.y - s.pos.1);
+        let old = RECT { left: 0, top: 0, right: old_cols * cw, bottom: old_rows * ch };
+        if inside(&old, m.0, m.1) {
+            let (dc, dr) = shift(m, s.cell, (cols, rows));
+            s.pos = (s.pos.0 + dc * cw, s.pos.1 + dr * ch);
+            s.mouse = (cursor.x - s.pos.0, cursor.y - s.pos.1);
+        } else {
+            s.pos = crate::display::place_near(s.anchor, w, hgt, px(s.dpi, 8), crate::display::Along::Center);
+        }
+        s.cols = cols;
+        (gone, Some((s.pos, w, hgt)))
+    }) else {
+        return;
+    };
+    if gone.is_empty() {
+        return;
+    }
+    for t in gone {
+        if t != 0 {
+            DwmUnregisterThumbnail(t);
+        }
+    }
+    let Some(((x, y), w, hgt)) = moved else {
+        hide();
+        return;
+    };
+    // Eine noch laufende Einblendung würde das Fenster zurückschieben.
+    crate::anim::finish(h);
+    SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_NOACTIVATE);
+    place_thumbs();
     InvalidateRect(h, null(), 0);
 }
 
@@ -279,6 +390,12 @@ fn item_at(x: i32, y: i32) -> Option<(HWND, bool)> {
     with(|s| s.items.iter().find(|i| inside(&i.cell, x, y)).map(|i| (i.target, inside(&i.close_rect, x, y)))).flatten()
 }
 
+/// Wie `item_at`, aber nur, wenn die Taste auch auf dieser Kachel gedrückt wurde.
+fn released_on(x: i32, y: i32) -> Option<(HWND, bool)> {
+    let pressed = with(|s| std::mem::replace(&mut s.pressed, null_mut()))?;
+    item_at(x, y).filter(|i| i.0 == pressed)
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_PAINT => {
@@ -317,14 +434,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             schedule_hide();
             0
         }
+        WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            let (x, y) = xy(lp);
+            let target = item_at(x, y).map_or(null_mut(), |i| i.0);
+            with(|s| s.pressed = target);
+            0
+        }
         WM_LBUTTONUP => {
             let (x, y) = xy(lp);
-            let Some((target, on_close)) = item_at(x, y) else { return 0 };
+            let Some((target, on_close)) = released_on(x, y) else { return 0 };
             if on_close {
+                // Die Kachel bleibt, bis das Fenster wirklich weg ist (`sync`) –
+                // die App kann noch nach dem Speichern fragen.
                 PostMessageW(target, WM_CLOSE, 0, 0);
-                // Bei mehreren Fenstern bleibt die Vorschau offen; die Leiste
-                // aktualisiert sie beim nächsten Überfahren.
-                hide();
             } else {
                 hide();
                 if IsIconic(target) != 0 {
@@ -336,8 +458,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MBUTTONUP => {
             let (x, y) = xy(lp);
-            if let Some((target, _)) = item_at(x, y) {
-                hide();
+            if let Some((target, _)) = released_on(x, y) {
                 PostMessageW(target, WM_CLOSE, 0, 0);
             }
             0
@@ -380,7 +501,37 @@ pub unsafe fn create(inst: HINSTANCE) {
             icons: null_mut(),
             mouse: (-1, -1),
             tracking: false,
+            pressed: null_mut(),
+            cols: 1,
+            cell: (0, 0),
+            pos: (0, 0),
+            anchor: zeroed(),
         })
     });
     HWND_PREVIEW.store(hwnd, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{grid, shift};
+
+    const CELL: (i32, i32) = (256, 200);
+
+    #[test]
+    fn grid_shrinks_with_the_tiles() {
+        assert_eq!(grid(3, 5), (3, 1));
+        assert_eq!(grid(6, 5), (5, 2));
+        assert_eq!(grid(5, 5), (5, 1));
+        assert_eq!(grid(1, 5), (1, 1));
+    }
+
+    #[test]
+    fn next_tile_moves_under_the_mouse() {
+        // Erste von drei Kacheln geschlossen: Platz bleibt, die nächste rückt nach.
+        assert_eq!(shift((240, 20), CELL, (2, 1)), (0, 0));
+        // Letzte von drei geschlossen: eine Kachel nach rechts, die vorige liegt darunter.
+        assert_eq!(shift((2 * 256 + 240, 20), CELL, (2, 1)), (1, 0));
+        // Einzige Kachel der zweiten Zeile geschlossen: eine Zeile nach unten.
+        assert_eq!(shift((240, 220), CELL, (5, 1)), (0, 1));
+    }
 }

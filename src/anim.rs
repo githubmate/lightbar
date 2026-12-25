@@ -55,6 +55,19 @@ pub unsafe fn pop_in(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, offset: (i32, i
     }
 }
 
+/// Laufende Einblendung sofort abschließen (voll sichtbar); den Platz setzt der Aufrufer.
+pub unsafe fn finish(hwnd: HWND) {
+    let running = POPS.with(|p| {
+        let mut p = p.borrow_mut();
+        let n = p.len();
+        p.retain(|q| q.hwnd != hwnd);
+        p.len() != n
+    });
+    if running {
+        make_opaque(hwnd);
+    }
+}
+
 unsafe extern "system" fn tick(_: HWND, _: u32, _: usize, _: u32) {
     // Erst berechnen, dann außerhalb des Borrows anwenden: SetWindowPos
     // schickt Nachrichten an die Popups.

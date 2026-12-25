@@ -49,7 +49,7 @@ Honest answer, based on what was measured and built – including where it is *n
 
 ## Features
 
-- **Taskbar** – apps grouped by AppUserModelID like Windows 11, pinning, drag & drop reordering, live window previews (DWM thumbnails), Win+1…9, middle-click for a new instance, mouse wheel to cycle a group's windows, jump lists (recent and frequent files) in the right-click menu
+- **Taskbar** – apps grouped by AppUserModelID like Windows 11, pinning, drag & drop reordering, live window previews (DWM thumbnails) that stay open while you close several windows, Win+1…9, middle-click for a new instance, mouse wheel to cycle a group's windows, jump lists (recent and frequent files) in the right-click menu
 - **Start menu** – all apps including Store apps, pinned apps, recently used files, search across apps, settings and files (Windows Search index), web search fallback, power and account menus
 - **Keyboard** – Win opens the Start menu; Win+S search, Win+X power-user menu, Win+A quick settings, Win+T moves keyboard focus into the taskbar (arrow keys, Enter, context-menu key, Esc)
 - **Crop and Lock** – Win+Ctrl+Shift+T, then drag a region of the active window: it stays as its own small live window (DWM thumbnail, no pixels copied; nothing runs while no crop window is open). Drag it by its content, resize keeps the aspect ratio, double-click shows the original window, *Always on top* (on by default) is in its window menu; it closes when the original window closes. Esc or right-click cancels the selection
