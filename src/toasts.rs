@@ -8,8 +8,8 @@
 //! `winsqlite3.dll`, zur Laufzeit geladen – keine zusätzliche Abhängigkeit),
 //! sobald sich der Ordner ändert (Änderungsbenachrichtigung, kein Takt).
 //!
-//! Anzeige: ein kleines Popup unten rechts (6 s, Klick öffnet, Rechtsklick
-//! schließt) und mit Win+N eine Liste der letzten Toasts. Bilder, Knöpfe und
+//! Anzeige: ein kleines Popup unten rechts (6 s, Klick öffnet, X oder
+//! Rechtsklick schließt) und mit Win+N eine Liste der letzten Toasts. Bilder, Knöpfe und
 //! Eingabefelder der Toasts werden nicht gezeigt.
 
 use std::cell::RefCell;
@@ -26,12 +26,14 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::util::*;
 
 /// Neue Toasts liegen in `INBOX` (vom Beobachter-Thread an das Fenster).
 const WM_TOAST_NEW: u32 = WM_APP + 1;
+const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 6000;
 /// Wichtige eigene Hinweise (Akku) stehen länger.
@@ -400,8 +402,12 @@ struct Ui {
     history: VecDeque<Toast>,
     /// Liste (Win+N) statt eines einzelnen Toasts.
     list: bool,
+    /// Maus über dem X des Popups.
+    close_hot: bool,
+    /// WM_MOUSELEAVE ist angefordert.
+    tracking: bool,
     dpi: u32,
-    fonts: [HFONT; 3],
+    fonts: [HFONT; 4],
 }
 
 thread_local! {
@@ -467,8 +473,8 @@ unsafe fn dismissed() {
     }
 }
 
-/// Schriften (App-Name, Titel, Text) für diese DPI.
-unsafe fn fonts(dpi: u32) -> [HFONT; 3] {
+/// Schriften (App-Name, Titel, Text, Symbole) für diese DPI.
+unsafe fn fonts(dpi: u32) -> [HFONT; 4] {
     UI.with(|u| {
         let mut u = u.borrow_mut();
         if u.dpi != dpi || u.fonts[0].is_null() {
@@ -477,7 +483,7 @@ unsafe fn fonts(dpi: u32) -> [HFONT; 3] {
                     DeleteObject(f);
                 }
             }
-            u.fonts = [make_font(dpi, 11, FW_NORMAL), make_font(dpi, 13, FW_SEMIBOLD), make_font(dpi, 12, FW_NORMAL)];
+            u.fonts = [make_font(dpi, 11, FW_NORMAL), make_font(dpi, 13, FW_SEMIBOLD), make_font(dpi, 12, FW_NORMAL), icon_font(dpi, 10)];
             u.dpi = dpi;
         }
         u.fonts
@@ -486,6 +492,11 @@ unsafe fn fonts(dpi: u32) -> [HFONT; 3] {
 
 const ROW_H: i32 = 76;
 const WIDTH: i32 = 364;
+
+/// X-Knopf oben rechts im einzelnen Popup (`w` = Fensterbreite in Pixeln).
+fn close_rect(dpi: u32, w: i32) -> RECT {
+    RECT { left: w - px(dpi, 36), top: px(dpi, 4), right: w - px(dpi, 4), bottom: px(dpi, 32) }
+}
 
 /// Läuft im Vordergrund eine Vollbild-App? Dann kein Popup (Toast bleibt in
 /// der Liste). Dieselbe Erkennung wie die Leiste (maximierte Fenster zählen nicht).
@@ -669,29 +680,48 @@ fn visible(u: &Ui) -> Vec<Toast> {
 
 unsafe fn paint(hwnd: HWND) {
     let dpi = GetDpiForWindow(hwnd).max(96);
-    let [small, bold, body] = fonts(dpi);
-    let items = UI.with(|u| visible(&u.borrow()));
+    let [small, bold, body, icons] = fonts(dpi);
+    let (items, list, close_hot) = UI.with(|u| {
+        let u = u.borrow();
+        (visible(&u), u.list, u.close_hot)
+    });
     paint_buffered(hwnd, |dc, w, h| {
         fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, PANEL);
         if items.is_empty() {
             let r = RECT { left: px(dpi, 16), top: px(dpi, 12), right: w - px(dpi, 16), bottom: h };
             text(dc, t!("Keine Benachrichtigungen", "No notifications"), &r, body, SUBTEXT, DT_LEFT | DT_TOP | DT_SINGLELINE);
         }
+        let close = close_rect(dpi, w);
         for (i, t) in items.iter().enumerate() {
             let top = px(dpi, 4) + px(dpi, ROW_H) * i as i32;
             let (l, r) = (px(dpi, 16), w - px(dpi, 16));
             let line = |y: i32, hgt: i32| RECT { left: l, top: top + px(dpi, y), right: r, bottom: top + px(dpi, y + hgt) };
+            // Im Popup neben dem X enden (Kopfzeile und Titel).
+            let head_r = if list { r } else { close.left - px(dpi, 4) };
             let when = time_label(t.arrived);
             let when_w = if when.is_empty() { 0 } else { text_width(dc, &when, small) + px(dpi, 8) };
-            text(dc, &t.app, &RECT { right: r - when_w, ..line(8, 16) }, small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-            text(dc, &when, &line(8, 16), small, DIM, DT_RIGHT | DT_SINGLELINE);
-            text(dc, &t.title, &line(25, 20), bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &t.app, &RECT { right: head_r - when_w, ..line(8, 16) }, small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &when, &RECT { right: head_r, ..line(8, 16) }, small, DIM, DT_RIGHT | DT_SINGLELINE);
+            text(dc, &t.title, &RECT { right: head_r, ..line(25, 20) }, bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
             text(dc, &t.body, &line(45, 30), body, SUBTEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
             if i + 1 < items.len() {
                 fill(dc, &RECT { left: l, top: top + px(dpi, ROW_H) - 1, right: r, bottom: top + px(dpi, ROW_H) }, BORDER);
             }
         }
+        if !list && !items.is_empty() {
+            if close_hot {
+                round(dc, &close, rgb(196, 43, 28), px(dpi, 4));
+            }
+            text(dc, "\u{E8BB}", &close, icons, if close_hot { TEXT } else { SUBTEXT }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
     });
+}
+
+/// Liegt der Punkt (Client-Koordinaten) auf dem X des Popups?
+unsafe fn on_close(hwnd: HWND, x: i32, y: i32) -> bool {
+    let mut c: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut c);
+    !UI.with(|u| u.borrow().list) && inside(&close_rect(GetDpiForWindow(hwnd).max(96), c.right), x, y)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -740,8 +770,42 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             next(hwnd);
             0
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy(lp);
+            let hot = on_close(hwnd, x, y);
+            let (start, changed) = UI.with(|u| {
+                let mut u = u.borrow_mut();
+                (!std::mem::replace(&mut u.tracking, true), std::mem::replace(&mut u.close_hot, hot) != hot)
+            });
+            if start {
+                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut tme);
+            }
+            if changed {
+                InvalidateRect(hwnd, null(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                (u.tracking, u.close_hot) = (false, false);
+            });
+            InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        // Ausgeblendet: Das nächste Popup beginnt ohne hervorgehobenes X.
+        WM_SHOWWINDOW if wp == 0 => {
+            UI.with(|u| {
+                let mut u = u.borrow_mut();
+                (u.tracking, u.close_hot) = (false, false);
+            });
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
-            let y = ((lp >> 16) & 0xFFFF) as i16 as i32;
+            let (x, y) = xy(lp);
+            // Das X schließt wie ein Rechtsklick, ohne die App zu öffnen.
+            let opens = msg == WM_LBUTTONUP && !on_close(hwnd, x, y);
             let dpi = GetDpiForWindow(hwnd).max(96);
             let row = ((y - px(dpi, 4)).max(0) / px(dpi, ROW_H)) as usize;
             let (hit, list) = UI.with(|u| {
@@ -751,14 +815,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if list {
                 toggle_list();
             } else {
-                if msg == WM_LBUTTONUP {
+                if opens {
                     UI.with(|u| u.borrow_mut().shown = None);
                 } else {
                     dismissed();
                 }
                 next(hwnd);
             }
-            if let (WM_LBUTTONUP, Some(t)) = (msg, hit) {
+            if let (true, Some(t)) = (opens, hit) {
                 open(&t);
             }
             0
@@ -788,6 +852,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn close_button_stays_inside_popup() {
+        for dpi in [96, 120, 144, 192, 288] {
+            let (w, h) = (px(dpi, WIDTH), px(dpi, ROW_H) + px(dpi, 8));
+            let c = close_rect(dpi, w);
+            assert!(c.left > w / 2 && c.right < w && c.top > 0 && c.bottom < h / 2);
+            assert!(inside(&c, (c.left + c.right) / 2, (c.top + c.bottom) / 2));
+            // Klick auf den Text öffnet weiterhin.
+            assert!(!inside(&c, px(dpi, 16), px(dpi, 35)));
+        }
+    }
 
     #[test]
     fn parses_title_body_and_protocol() {
