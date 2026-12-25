@@ -206,10 +206,29 @@ pub fn recording() -> bool {
     s.activity && !s.activity_paused
 }
 
-/// Titles that only count up ("45 %", "(3) Inbox") are the same title.
+/// The title without what only counts: "(3) Inbox" and "Copying 45 %". Other
+/// numbers stay, "Report 2025" and "Report 2026" are two documents.
+fn without_counter(title: &str) -> String {
+    let mut t = title.trim();
+    if let Some((n, rest)) = t.strip_prefix('(').and_then(|r| r.split_once(')')) {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit() || c == '+') {
+            t = rest.trim_start();
+        }
+    }
+    let mut out = String::with_capacity(t.len());
+    for (i, part) in t.split('%').enumerate() {
+        if i > 0 {
+            let keep = out.trim_end().trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == ',').len();
+            out.truncate(keep);
+            out.push('%');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 fn same_title(a: &str, b: &str) -> bool {
-    let letters = |s: &str| s.chars().filter(|c| !c.is_ascii_digit()).collect::<String>();
-    a == b || letters(a) == letters(b)
+    a == b || without_counter(a) == without_counter(b)
 }
 
 /// One line without control characters, not longer than needed.
@@ -682,7 +701,8 @@ mod tests {
     #[test]
     fn counting_titles_are_one_title() {
         assert!(same_title("Copy 45 %", "Copy 46 %"));
-        assert!(!same_title("a.rs", "b.rs"));
+        assert!(same_title("(3) Inbox", "(12) Inbox") && same_title("(1) Inbox", "Inbox") && same_title("7% done", "99% done"));
+        assert!(!same_title("a.rs", "b.rs") && !same_title("Report 2025.xlsx", "Report 2026.xlsx") && !same_title("(a) x", "(b) x"));
         let m = merge(&[e(1, 0, 100, "a", "Copy 1 %"), e(1, 110, 50, "a", "Copy 9 %"), e(1, 400, 5, "a", "Copy 9 %"), e(1, 406, 5, "b", "x")]);
         assert_eq!(m.iter().map(|x| (x.start, x.secs)).collect::<Vec<_>>(), [(0, 160), (400, 5), (406, 5)]);
     }
