@@ -1525,9 +1525,7 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
             if !files.is_empty() {
                 activate_for_files(id, files);
             } else if admin {
-                if !crate::util::open_parsing(&format!("shell:AppsFolder\\{id}"), "runas") {
-                    shell_exec("runas", &format!("shell:AppsFolder\\{id}"), "");
-                }
+                crate::apps::launch_admin(id);
             } else {
                 crate::apps::launch(id);
             }

@@ -30,6 +30,7 @@ mod kbd;
 mod keyhook;
 mod menus;
 mod preview;
+mod package;
 mod paste;
 mod qsys;
 mod quick;

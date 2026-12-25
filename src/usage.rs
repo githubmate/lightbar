@@ -836,35 +836,8 @@ fn npm_codex(dir: &std::path::Path) -> Option<CodexCli> {
 /// Installationsordner von Codex Desktop (MSIX) über die Paket-API – der
 /// Ordner unter `WindowsApps` wechselt mit jeder Version und ist nicht lesbar.
 fn codex_desktop_dir() -> Option<PathBuf> {
-    use windows_sys::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
-    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
-    let family = w16(CODEX_DESKTOP_FAMILY);
-    unsafe {
-        let (mut count, mut len) = (0u32, 0u32);
-        let r = GetPackagesByPackageFamily(family.as_ptr(), &mut count, null_mut(), &mut len, null_mut());
-        if r != ERROR_INSUFFICIENT_BUFFER || count == 0 {
-            return None;
-        }
-        let mut names = vec![null_mut::<u16>(); count as usize];
-        let mut buf = vec![0u16; len as usize];
-        if GetPackagesByPackageFamily(family.as_ptr(), &mut count, names.as_mut_ptr(), &mut len, buf.as_mut_ptr()) != 0 {
-            return None;
-        }
-        // Mehrere Einträge (z. B. mitten im Update): der erste mit vorhandenem CLI.
-        names.iter().take(count as usize).find_map(|&name| {
-            let mut plen = 0u32;
-            if GetPackagePathByFullName(name, &mut plen, null_mut()) != ERROR_INSUFFICIENT_BUFFER {
-                return None;
-            }
-            let mut path = vec![0u16; plen as usize];
-            if GetPackagePathByFullName(name, &mut plen, path.as_mut_ptr()) != 0 {
-                return None;
-            }
-            let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
-            let dir = PathBuf::from(String::from_utf16_lossy(&path[..end]));
-            dir.join("app").join("resources").join("codex.exe").is_file().then_some(dir)
-        })
-    }
+    // Mehrere Einträge (z. B. mitten im Update): der erste mit vorhandenem CLI.
+    crate::package::dirs(CODEX_DESKTOP_FAMILY).into_iter().find(|dir| dir.join("app").join("resources").join("codex.exe").is_file())
 }
 
 /// Codex-CLI suchen: PATH (codex.exe oder npm-`codex.cmd`), npm global,

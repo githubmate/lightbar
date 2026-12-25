@@ -124,6 +124,29 @@ pub fn launch(id: &str) {
     launch_direct(id);
 }
 
+/// Start an app from the catalog as administrator. With Explorer its catalog
+/// entry does that; without Explorer the app's execution alias comes first,
+/// because Windows starts it without the shell's activation service.
+pub fn launch_admin(id: &str) {
+    use crate::util::{run_as_admin, Elevation};
+    let id = id.to_string();
+    crate::apphost::in_background(move || {
+        let mut routes = vec![(format!("shell:AppsFolder\\{id}"), true)];
+        if let Some(alias) = crate::package::alias_path(&id) {
+            let at = if crate::shellmode::active() { 0 } else { 1 };
+            routes.insert(at, (alias.to_string_lossy().into_owned(), false));
+        }
+        let last = routes.len() - 1;
+        for (n, (target, item)) in routes.iter().enumerate() {
+            let result = unsafe { run_as_admin(target, *item, n < last) };
+            crate::util::log(&format!("Admin-Start über {}: {result:?}", if *item { "App-Katalog" } else { "Ausführungsalias" }));
+            if !matches!(result, Elevation::Failed(_)) {
+                return;
+            }
+        }
+    });
+}
+
 fn launch_direct(id: &str) {
     unsafe {
         // Der Aktivierungsdienst läuft in Explorer: ohne ihn blockiert der
