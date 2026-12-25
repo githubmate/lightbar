@@ -294,7 +294,9 @@ unsafe fn quick_data() -> Data {
     let mut d = Data {
         shell: crate::shellmode::active(),
         ai: crate::ai::enabled(),
-        workspaces: crate::workspace::all(),
+        workspaces: crate::named::WORKSPACES.all(),
+        workflows: crate::workflow::infos(),
+        running: crate::workflow::status(),
         history: if crate::settings::get().command_history { super::history::load() } else { Vec::new() },
         ..Data::default()
     };
@@ -454,7 +456,11 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         with(|st| {
             st.confirm = true;
             st.moved = true;
-            st.status = Some((tf!("Zum Bestätigen noch einmal Enter: {}", "Press Enter again to confirm: {}", c.title), true));
+            let what = match &c.action {
+                Action::Workflow(name, risks) => format!("{name} – {}", risks.join(", ")),
+                _ => c.title.clone(),
+            };
+            st.status = Some((tf!("Zum Bestätigen noch einmal Enter: {}", "Press Enter again to confirm: {}", what), true));
         });
         InvalidateRect(h, null(), 0);
         raise_focus();
@@ -470,10 +476,12 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         // Read outside the borrow: these calls may dispatch messages.
         let mut data = with(|st| std::mem::take(&mut st.data)).unwrap_or_default();
         read_values(&mut data);
-        // These list, name or remove workspaces: start over with the new list.
-        let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::DeleteWorkspace(_) | Action::RenameWorkspace(..) | Action::AddToWorkspace(_));
+        // These add, name or remove something: start over with the new list.
+        let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::Delete(..) | Action::Rename(..) | Action::AddToWorkspace(_) | Action::CancelWorkflow | Action::ExampleWorkflows);
         if manages {
-            data.workspaces = crate::workspace::all();
+            data.workspaces = crate::named::WORKSPACES.all();
+            data.workflows = crate::workflow::infos();
+            data.running = crate::workflow::status();
         }
         with(|st| {
             st.data = data;
@@ -504,6 +512,14 @@ unsafe fn run_selected(h: HWND, admin: bool) {
     // Tools for the active window need that window in front again.
     close(matches!(c.action, Action::Bar(..) | Action::SaveWorkspace { .. }));
     execute(c.action, admin);
+}
+
+/// Change a value as the palette does (workflows).
+pub unsafe fn set(a: &Action) -> Result<(), String> {
+    match adjust(a) {
+        Some((e, true)) => Err(e),
+        _ => Ok(()),
+    }
 }
 
 /// Commands that keep the palette open; returns the line for the footer.
@@ -569,13 +585,21 @@ unsafe fn adjust(a: &Action) -> Option<(String, bool)> {
             Ok(saved) => ok(saved.text()),
             Err(e) => failed(&e),
         },
-        Action::DeleteWorkspace(ref name) => match crate::workspace::delete(name) {
+        Action::Delete(kind, ref name) => match kind.store().delete(name) {
             Ok(()) => ok(tf!("„{}“ liegt im Papierkorb", "\"{}\" is in the recycle bin", name)),
             Err(e) => failed(&e),
         },
-        Action::RenameWorkspace(ref old, ref new) => match crate::workspace::rename(old, new) {
+        Action::Rename(kind, ref old, ref new) => match kind.store().rename(old, new) {
             Ok(new) => ok(tf!("Heißt jetzt „{}“", "Now called \"{}\"", new)),
             Err(e) => failed(&e),
+        },
+        Action::CancelWorkflow => {
+            crate::workflow::cancel();
+            ok(t!("Hält nach dem laufenden Schritt an", "Stops after the current step").into())
+        }
+        Action::ExampleWorkflows => match crate::workflow::add_examples() {
+            0 => ok(t!("Die Beispiele gibt es schon", "The examples exist already").into()),
+            n => ok(tf!("{} Beispiele hinzugefügt", "{} examples added", n)),
         },
         Action::AddToWorkspace(ref name) => {
             let h = with(|st| st.previous).unwrap_or(0) as HWND;
@@ -615,7 +639,17 @@ unsafe fn execute(a: Action, admin: bool) {
                 crate::notice::show(t!("Arbeitsbereiche", "Workspaces"), &e);
             }
         }
-        Action::EditWorkspace(name) => crate::workspace::edit(&name),
+        Action::Edit(kind, name) => kind.store().edit(&name),
+        Action::Workflow(name, risks) => {
+            if let Err(e) = crate::workflow::start(&name, &risks) {
+                crate::notice::show(&name, &e);
+            }
+        }
+        Action::NewWorkflow(name) => {
+            if let Err(e) = crate::workflow::create(&name) {
+                crate::notice::show(&name, &e);
+            }
+        }
         Action::Bar(msg, wp) => {
             PostMessageW(crate::bar::hwnd(), msg, wp, 0);
         }
@@ -636,8 +670,10 @@ unsafe fn execute(a: Action, admin: bool) {
         | Action::Awake(_)
         | Action::Autohide(_)
         | Action::Presentation(_)
-        | Action::DeleteWorkspace(_)
-        | Action::RenameWorkspace(..)
+        | Action::Delete(..)
+        | Action::Rename(..)
+        | Action::CancelWorkflow
+        | Action::ExampleWorkflows
         | Action::AddToWorkspace(_)
         | Action::ClearHistory => {}
     }

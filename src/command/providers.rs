@@ -2,10 +2,10 @@
 //! `Provider` and list it in `ALL`.
 
 use super::fuzzy;
-use super::{Action, Category, Command, Data, Hit, Provider, Query, Scope};
+use super::{Action, Category, Command, Data, Hit, Kind, Provider, Query, Scope};
 use crate::bar;
 
-pub static ALL: &[&dyn Provider] = &[&Apps, &Windows, &Workspaces, &System, &Fixed, &Settings, &Files, &Web, &Ai];
+pub static ALL: &[&dyn Provider] = &[&Apps, &Windows, &Manage, &Workflows, &Workspaces, &System, &Fixed, &Settings, &Files, &Web, &Ai];
 
 fn local(de: &'static str, en: &'static str) -> &'static str {
     if crate::i18n::en() {
@@ -114,23 +114,40 @@ impl Workspaces {
     }
 }
 
-/// What can be done with a workspace besides opening it. The first phrase of
-/// each language is the one the palette completes to.
+/// What can be done with a workspace or workflow besides starting it.
 #[derive(Clone, Copy, PartialEq)]
 enum Verb {
-    Save,
+    /// Save the current windows, or start a new workflow.
+    New,
     Rename,
     Delete,
     Edit,
     Add,
 }
 
-const VERBS: &[(Verb, &str, &str, &[&str])] = &[
-    (Verb::Save, "arbeitsbereich speichern", "save workspace", &["workspace save", "save workspace as", "new workspace", "neuer arbeitsbereich"]),
-    (Verb::Rename, "arbeitsbereich umbenennen", "rename workspace", &["workspace rename"]),
-    (Verb::Delete, "arbeitsbereich löschen", "delete workspace", &["workspace delete", "remove workspace"]),
-    (Verb::Edit, "arbeitsbereich bearbeiten", "edit workspace", &["workspace edit"]),
-    (Verb::Add, "fenster zu arbeitsbereich", "add to workspace", &["add window to workspace", "workspace add"]),
+struct Phrase {
+    verb: Verb,
+    kind: Kind,
+    /// The palette completes to these two.
+    de: &'static str,
+    en: &'static str,
+    more: &'static [&'static str],
+}
+
+const fn phrase(verb: Verb, kind: Kind, de: &'static str, en: &'static str, more: &'static [&'static str]) -> Phrase {
+    Phrase { verb, kind, de, en, more }
+}
+
+const PHRASES: &[Phrase] = &[
+    phrase(Verb::New, Kind::Workspace, "arbeitsbereich speichern", "save workspace", &["workspace save", "save workspace as", "new workspace", "neuer arbeitsbereich"]),
+    phrase(Verb::Rename, Kind::Workspace, "arbeitsbereich umbenennen", "rename workspace", &["workspace rename"]),
+    phrase(Verb::Delete, Kind::Workspace, "arbeitsbereich löschen", "delete workspace", &["workspace delete", "remove workspace"]),
+    phrase(Verb::Edit, Kind::Workspace, "arbeitsbereich bearbeiten", "edit workspace", &["workspace edit"]),
+    phrase(Verb::Add, Kind::Workspace, "fenster zu arbeitsbereich", "add to workspace", &["add window to workspace", "workspace add"]),
+    phrase(Verb::New, Kind::Workflow, "neuer workflow", "new workflow", &["workflow new", "create workflow", "workflow erstellen"]),
+    phrase(Verb::Rename, Kind::Workflow, "workflow umbenennen", "rename workflow", &["workflow rename"]),
+    phrase(Verb::Delete, Kind::Workflow, "workflow löschen", "delete workflow", &["workflow delete", "remove workflow"]),
+    phrase(Verb::Edit, Kind::Workflow, "workflow bearbeiten", "edit workflow", &["workflow edit"]),
 ];
 
 /// Rest of `text` after `prefix`, ignoring case; the prefix must end at a word.
@@ -146,85 +163,173 @@ fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
-/// "rename workspace A to B" → (Rename, "A to B"). The longest phrase counts.
-fn verb(text: &str) -> Option<(Verb, &str)> {
-    VERBS
+/// "rename workspace A to B" → (rename a workspace, "A to B"). The longest
+/// phrase counts.
+fn spoken(text: &str) -> Option<(&'static Phrase, &str)> {
+    PHRASES
         .iter()
-        .flat_map(|(v, de, en, more)| [*de, *en].into_iter().chain(more.iter().copied()).map(move |p| (*v, p)))
-        .filter_map(|(v, p)| after(text, p).map(|rest| (p.len(), v, rest)))
+        .flat_map(|p| [p.de, p.en].into_iter().chain(p.more.iter().copied()).map(move |words| (p, words)))
+        .filter_map(|(p, words)| after(text, words).map(|rest| (words.len(), p, rest)))
         .max_by_key(|(len, ..)| *len)
-        .map(|(_, v, rest)| (v, rest))
+        .map(|(_, p, rest)| (p, rest))
 }
 
-impl Workspaces {
-    fn manage(title: String, detail: &str, glyph: &'static str, action: Action) -> Command {
-        Command { id: None, title, detail: detail.into(), category: Category::Workspace, glyph, icon: None, action }
+fn names(data: &Data, kind: Kind) -> Vec<&String> {
+    match kind {
+        Kind::Workspace => data.workspaces.iter().collect(),
+        Kind::Workflow => data.workflows.iter().map(|w| &w.name).collect(),
+    }
+}
+
+/// Commands that name, change or delete workspaces and workflows.
+struct Manage;
+
+impl Manage {
+    fn command(kind: Kind, title: String, detail: &str, glyph: &'static str, action: Action) -> Command {
+        let category = match kind {
+            Kind::Workspace => Category::Workspace,
+            Kind::Workflow => Category::Workflow,
+        };
+        Command { id: None, title, detail: detail.into(), category, glyph, icon: None, action }
     }
 
-    /// Commands for "save/rename/delete/edit/add … workspace …".
-    fn verbs(data: &Data, query: &Query, out: &mut Vec<Hit>) {
-        /// Above everything the words would find on their own.
-        const TOP: u32 = 3000;
-        let Some((verb, rest)) = verb(&query.raw) else {
-            // Half typed: offer to complete it.
-            if query.lower.chars().count() >= 3 {
-                for (v, de, en, _) in VERBS.iter().filter(|v| v.0 == Verb::Save || !data.workspaces.is_empty()) {
-                    if *v != Verb::Save && (de.starts_with(&query.lower) || en.starts_with(&query.lower)) {
-                        let phrase = local(de, en);
-                        let mut title: String = phrase.chars().take(1).flat_map(char::to_uppercase).collect();
-                        title.extend(phrase.chars().skip(1));
-                        out.push(Hit { score: 650, command: Workspaces::manage(format!("{title} …"), "", "\u{E8A9}", Action::Complete(format!("{phrase} "))) });
-                    }
-                }
-            }
-            return;
-        };
-        if verb == Verb::Save {
-            let command = if rest.is_empty() {
-                Workspaces::manage(t!("Namen für den Arbeitsbereich eingeben …", "Type a name for the workspace…").into(), "", "\u{E74E}", Action::Complete(format!("{} ", query.raw)))
-            } else {
-                let old = data.workspaces.iter().find(|w| w.to_lowercase() == rest.to_lowercase());
-                let title = match old {
-                    Some(w) => tf!("Arbeitsbereich „{}“ ersetzen", "Replace workspace \"{}\"", w),
-                    None => tf!("Als Arbeitsbereich „{}“ speichern", "Save as workspace \"{}\"", rest),
-                };
-                Workspaces::manage(title, t!("aktuelle Fenster", "current windows"), "\u{E74E}", Action::SaveWorkspace { name: Some(old.cloned().unwrap_or_else(|| rest.to_string())), replace: old.is_some() })
-            };
-            out.push(Hit { score: TOP, command });
+    /// Half typed: offer to complete it.
+    fn complete(data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        if query.lower.chars().count() < 3 {
             return;
         }
-        if verb == Verb::Rename {
+        for p in PHRASES {
+            // Saving a workspace is a command of its own already.
+            let useful = if p.verb == Verb::New { p.kind == Kind::Workflow } else { !names(data, p.kind).is_empty() };
+            if useful && (p.de.starts_with(&query.lower) || p.en.starts_with(&query.lower)) {
+                let words = local(p.de, p.en);
+                let mut title: String = words.chars().take(1).flat_map(char::to_uppercase).collect();
+                title.extend(words.chars().skip(1));
+                out.push(Hit { score: 650, command: Manage::command(p.kind, format!("{title} …"), "", "\u{E70F}", Action::Complete(format!("{words} "))) });
+            }
+        }
+    }
+
+    fn new(kind: Kind, query: &Query, rest: &str, old: Option<&String>) -> Command {
+        if rest.is_empty() {
+            return Manage::command(kind, t!("Namen eingeben …", "Type a name…").into(), "", "\u{E710}", Action::Complete(format!("{} ", query.raw)));
+        }
+        match (kind, old) {
+            (Kind::Workspace, Some(w)) => Manage::command(kind, tf!("Arbeitsbereich „{}“ ersetzen", "Replace workspace \"{}\"", w), t!("aktuelle Fenster", "current windows"), "\u{E74E}", Action::SaveWorkspace { name: Some(w.clone()), replace: true }),
+            (Kind::Workspace, None) => Manage::command(kind, tf!("Als Arbeitsbereich „{}“ speichern", "Save as workspace \"{}\"", rest), t!("aktuelle Fenster", "current windows"), "\u{E74E}", Action::SaveWorkspace { name: Some(rest.into()), replace: false }),
+            (Kind::Workflow, Some(w)) => Manage::on(Verb::Edit, kind, w),
+            (Kind::Workflow, None) => Manage::command(kind, tf!("Workflow „{}“ anlegen", "Create workflow \"{}\"", rest), t!("im Editor", "in Notepad"), "\u{E710}", Action::NewWorkflow(rest.into())),
+        }
+    }
+
+    /// Command for an existing one.
+    fn on(verb: Verb, kind: Kind, name: &str) -> Command {
+        match verb {
+            Verb::Rename => {
+                let text = match kind {
+                    Kind::Workspace => tf!("arbeitsbereich umbenennen {} in ", "rename workspace {} to ", name),
+                    Kind::Workflow => tf!("workflow umbenennen {} in ", "rename workflow {} to ", name),
+                };
+                Manage::command(kind, tf!("„{}“ umbenennen …", "Rename \"{}\"…", name), t!("neuen Namen eingeben", "type the new name"), "\u{E8AC}", Action::Complete(text))
+            }
+            Verb::Delete => Manage::command(kind, tf!("„{}“ löschen", "Delete \"{}\"", name), t!("in den Papierkorb", "to the recycle bin"), "\u{E74D}", Action::Delete(kind, name.into())),
+            Verb::Add => Manage::command(kind, tf!("Aktives Fenster zu „{}“ hinzufügen", "Add the active window to \"{}\"", name), "", "\u{E710}", Action::AddToWorkspace(name.into())),
+            Verb::Edit | Verb::New => Manage::command(kind, tf!("„{}“ bearbeiten", "Edit \"{}\"", name), t!("im Editor", "in Notepad"), "\u{E70F}", Action::Edit(kind, name.into())),
+        }
+    }
+}
+
+impl Provider for Manage {
+    fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        /// Above everything the words would find on their own.
+        const TOP: u32 = 3000;
+        let Some((p, rest)) = spoken(&query.raw) else { return Manage::complete(data, query, out) };
+        let names = names(data, p.kind);
+        if p.verb == Verb::New {
+            let old = names.into_iter().find(|w| w.to_lowercase() == rest.to_lowercase());
+            out.push(Hit { score: TOP, command: Manage::new(p.kind, query, rest, old) });
+            return;
+        }
+        if p.verb == Verb::Rename {
             // The longest name that fits: names may contain "to".
-            let named = data.workspaces.iter().filter_map(|w| after(rest, w).map(|r| (w, r))).max_by_key(|(w, _)| w.len());
+            let named = names.iter().filter_map(|w| after(rest, w).map(|r| (*w, r))).max_by_key(|(w, _)| w.len());
             if let Some((old, new)) = named.and_then(|(w, r)| ["to", "in", "zu", "nach"].iter().find_map(|s| after(r, s)).map(|new| (w, new))) {
                 if !new.is_empty() {
                     let title = tf!("„{}“ in „{}“ umbenennen", "Rename \"{}\" to \"{}\"", old, new);
-                    out.push(Hit { score: TOP, command: Workspaces::manage(title, "", "\u{E8AC}", Action::RenameWorkspace(old.clone(), new.to_string())) });
+                    out.push(Hit { score: TOP, command: Manage::command(p.kind, title, "", "\u{E8AC}", Action::Rename(p.kind, old.clone(), new.to_string())) });
                     return;
                 }
             }
         }
         let wanted = rest.to_lowercase();
-        for w in &data.workspaces {
-            let Some(score) = (if wanted.is_empty() || after(rest, w).is_some() { Some(900) } else { fuzzy::score(&w.to_lowercase(), &wanted) }) else { continue };
-            let command = match verb {
-                Verb::Rename => Workspaces::manage(tf!("„{}“ umbenennen …", "Rename \"{}\"…", w), t!("neuen Namen eingeben", "type the new name"), "\u{E8AC}", Action::Complete(tf!("arbeitsbereich umbenennen {} in ", "rename workspace {} to ", w))),
-                Verb::Delete => Workspaces::manage(tf!("„{}“ löschen", "Delete \"{}\"", w), t!("in den Papierkorb", "to the recycle bin"), "\u{E74D}", Action::DeleteWorkspace(w.clone())),
-                Verb::Edit => Workspaces::manage(tf!("„{}“ bearbeiten", "Edit \"{}\"", w), t!("im Editor", "in Notepad"), "\u{E70F}", Action::EditWorkspace(w.clone())),
-                _ => Workspaces::manage(tf!("Aktives Fenster zu „{}“ hinzufügen", "Add the active window to \"{}\"", w), "", "\u{E710}", Action::AddToWorkspace(w.clone())),
-            };
-            out.push(Hit { score: TOP + score, command });
+        for w in names {
+            let score = if wanted.is_empty() || after(rest, w).is_some() { Some(900) } else { fuzzy::score(&w.to_lowercase(), &wanted) };
+            if let Some(score) = score {
+                out.push(Hit { score: TOP + score, command: Manage::on(p.verb, p.kind, w) });
+            }
         }
     }
 }
 
+// ----------------------------------------------------------- Workflows
+
+struct Workflows;
+
+impl Workflows {
+    fn command(w: &crate::workflow::Info) -> Command {
+        Command {
+            id: Some(format!("workflow:{}", w.name)),
+            title: w.name.clone(),
+            detail: if w.description.is_empty() { t!("Workflow starten", "Run workflow").into() } else { w.description.clone() },
+            category: Category::Workflow,
+            glyph: "\u{E768}",
+            icon: None,
+            action: Action::Workflow(w.name.clone(), w.risks.clone()),
+        }
+    }
+
+    fn cancel(status: &str) -> Command {
+        Command { id: None, title: t!("Workflow anhalten", "Stop workflow").into(), detail: status.into(), category: Category::Workflow, glyph: "\u{E71A}", icon: None, action: Action::CancelWorkflow }
+    }
+}
+
+impl Provider for Workflows {
+    fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        if let Some(s) = &data.running {
+            if let Some(score) = fuzzy::best(["stop workflow", "cancel workflow", "workflow anhalten", "workflow abbrechen", "workflow"], &query.lower) {
+                out.push(Hit { score: score + SCOPED_TOP, command: Workflows::cancel(s) });
+            }
+        }
+        for w in &data.workflows {
+            let lower = w.name.to_lowercase();
+            // "workflow" alone lists them all.
+            let rate = |q: &str| fuzzy::score(&lower, q).or_else(|| (q.len() >= 4 && "workflow".starts_with(q)).then_some(950));
+            if let Some(score) = query.rate(&[Scope::Workflow, Scope::Open], rate) {
+                out.push(Hit { score, command: Workflows::command(w) });
+            }
+        }
+    }
+
+    fn resolve(&self, data: &Data, id: &str) -> Option<Command> {
+        let name = id.strip_prefix("workflow:")?;
+        data.workflows.iter().find(|w| w.name == name).map(Workflows::command)
+    }
+
+    fn suggest(&self, data: &Data, out: &mut Vec<Command>) {
+        out.extend(data.running.as_deref().map(Workflows::cancel));
+        out.extend(data.workflows.iter().take(4).map(Workflows::command));
+    }
+}
+
+/// A running workflow can always be stopped from the first row.
+const SCOPED_TOP: u32 = 1500;
+
 impl Provider for Workspaces {
     fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
-        Workspaces::verbs(data, query, out);
         for name in &data.workspaces {
             let lower = name.to_lowercase();
             // "workspace" alone lists them all.
-            let rate = |q: &str| fuzzy::score(&lower, q).or_else(|| ["workspace", "arbeitsbereich"].iter().any(|w| q.len() >= 4 && w.starts_with(q)).then_some(500));
+            let rate = |q: &str| fuzzy::score(&lower, q).or_else(|| ["workspace", "arbeitsbereich"].iter().any(|w| q.len() >= 4 && w.starts_with(q)).then_some(950));
             if let Some(score) = query.rate(&[Scope::Workspace, Scope::Open], rate) {
                 out.push(Hit { score, command: Workspaces::command(name) });
             }
@@ -334,7 +439,7 @@ const fn entry(id: &'static str, de: &'static str, en: &'static str, words: &'st
 
 static FIXED: &[Entry] = {
     use crate::menus::{P_LOCK, P_LOGOFF, P_RESTART, P_SHUTDOWN, P_SLEEP};
-    use Category::{Lightbar, System, Workspace};
+    use Category::{Lightbar, System, Workflow, Workspace};
     &[
         entry("lock", "Sperren", "Lock", "lock screen|bildschirm sperren", System, "\u{E72E}", Action::Power(P_LOCK), false),
         entry("sleep", "Energie sparen", "Sleep", "standby|suspend|schlafen", System, "\u{E708}", Action::Power(P_SLEEP), false),
@@ -355,6 +460,7 @@ static FIXED: &[Entry] = {
         entry("shortcuts", "Tastenkürzel anpassen", "Customize shortcuts", "keyboard|hotkeys|tastatur", Lightbar, "\u{E765}", Action::EditShortcuts, false),
         entry("clear-history", "Befehlsverlauf löschen", "Clear command history", "forget recent commands", Lightbar, "\u{E74D}", Action::ClearHistory, false),
         entry("save-workspace", "Aktuelle Anordnung als Arbeitsbereich speichern", "Save current layout as workspace", "save workspace|new workspace|arbeitsbereich speichern", Workspace, "\u{E74E}", Action::SaveWorkspace { name: None, replace: false }, false),
+        entry("workflow-examples", "Beispiel-Workflows hinzufügen", "Add example workflows", "workflow examples|coding mode|focus mode|meeting mode", Workflow, "\u{E710}", Action::ExampleWorkflows, false),
         entry("desktop", "Desktop anzeigen", "Show desktop", "minimize all|alle minimieren", Lightbar, "\u{E8FC}", Action::Bar(bar::WM_BAR_DESKTOP, 0), true),
         entry("task-view", "Aufgabenansicht", "Task View", "windows overview|virtual desktops", Lightbar, "\u{E7C4}", Action::Bar(bar::WM_BAR_TASKVIEW, 0), true),
         entry("desktop-new", "Neuer Desktop", "New desktop", "virtual desktop|virtueller desktop", Lightbar, "\u{E710}", Action::Bar(bar::WM_BAR_VDESK, 0), true),

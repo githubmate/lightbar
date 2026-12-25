@@ -30,6 +30,7 @@ mod jumplist;
 mod kbd;
 mod keyhook;
 mod menus;
+mod named;
 mod notice;
 mod preview;
 mod package;
@@ -62,6 +63,7 @@ mod wifi;
 mod welcome;
 mod winops;
 mod winstyle;
+mod workflow;
 mod workspace;
 mod zones;
 

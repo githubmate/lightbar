@@ -55,11 +55,22 @@ Decisions:
 - `shortcuts.txt` accepts lines with a name (`workspace Coding = Win+Alt+F1`). The same mechanism is meant for workflows.
 - A workspace is a list of windows that Lightbar manages. Windows' virtual desktops have no public interface for creating or arranging them, so Lightbar does not pretend to control them; in shell mode a recipe uses Lightbar's own desktops.
 
+## Milestone 3: Workflows
+
+`workflow.rs` reads, runs and reports; `named.rs` holds what workspaces and workflows share (one text file per name, rename, recycle bin, shortcut that follows the name).
+
+- **An action is one row in `ACTIONS`**: a key and a function that turns the value into a step. Reading, running, cancelling and reporting do not change for a new one.
+- Steps run in order on a thread that exists only during the run. Work for the UI thread goes there as a message; the UI thread never waits for a workflow, so the watchdog is not affected.
+- Values such as volume or night light use the same code as the Command Center.
+- A step with a risk (command line, program file, closing windows) has to be confirmed before every run. The confirmed list is compared with the file again at the start.
+- `app` starts an app only if the name is exact or fits a single app. It never picks one of several.
+- An unknown line is reported and skipped, or stops the start with `on_error = stop`.
+- A step counts as done when Windows accepted it. Whether an app then finished loading is not known; `place` waits for its window.
+
 ## Plan for the next milestones
 
 Each is its own commit and leaves the earlier features working.
 
-3. **Workflows**: text files with one action per line, run step by step on a worker thread, with cancel, status and errors. Actions come from a fixed list. Anything that runs a program with arguments, or closes something, asks first.
 4. **Activity timeline**: off by default, local, fed by the window events the bar already receives. Pause, clear, excluded apps and title words. No keystrokes, screenshots or clipboard.
 5. **Cross-app actions**: actions for dropped or copied files, links and text, through Windows' own file associations.
 6. **Contextual taskbar**: fixed, visible rules (which buttons for which app). It shows buttons and never starts anything by itself.

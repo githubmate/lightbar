@@ -161,6 +161,7 @@ mod tests {
         ("kbd.rs", include_str!("kbd.rs")),
         ("main.rs", include_str!("main.rs")),
         ("menus.rs", include_str!("menus.rs")),
+        ("named.rs", include_str!("named.rs")),
         ("notice.rs", include_str!("notice.rs")),
         ("preview.rs", include_str!("preview.rs")),
         ("quick.rs", include_str!("quick.rs")),
@@ -171,6 +172,8 @@ mod tests {
         ("uia.rs", include_str!("uia.rs")),
         ("usage.rs", include_str!("usage.rs")),
         ("watchdog.rs", include_str!("watchdog.rs")),
+        ("workflow.rs", include_str!("workflow.rs")),
+        ("workspace.rs", include_str!("workspace.rs")),
     ];
 
     /// Liest ein Rust-Stringliteral (normal oder raw) ab `s` (nach Leerraum).

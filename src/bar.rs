@@ -141,6 +141,8 @@ pub const WM_BAR_COMMAND: u32 = WM_APP + 112;
 pub const WM_BAR_WORKSPACE: u32 = WM_APP + 113;
 /// Shortcut of something the user named; wParam: `shortcuts::target`.
 pub const WM_BAR_TARGET: u32 = WM_APP + 114;
+/// Work a workflow hands to this thread (`workflow::run_calls`).
+pub const WM_BAR_CALL: u32 = WM_APP + 115;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1837,6 +1839,15 @@ const ID_WORKSPACE_SAVE: usize = 1010;
 const ID_WORKSPACE_RENAME: usize = 1011;
 const ID_WORKSPACE_EDIT: usize = 1012;
 const ID_WORKSPACE_DELETE: usize = 1013;
+/// Menu ids of the workflows (at most 20).
+const WORKFLOW_IDS: usize = 1100;
+const ID_WORKFLOW_NEW: usize = 1020;
+const ID_WORKFLOW_RENAME: usize = 1021;
+const ID_WORKFLOW_EDIT: usize = 1022;
+const ID_WORKFLOW_DELETE: usize = 1023;
+const ID_WORKFLOW_FOLDER: usize = 1024;
+const ID_WORKFLOW_EXAMPLES: usize = 1025;
+const ID_WORKFLOW_STOP: usize = 1026;
 
 /// Untermenü „Snips“ (nur Shell-Modus): wohin Win+Shift+S speichert.
 fn snip_items<'a>(s: &crate::settings::Settings, label: &'a str) -> Vec<Item<'a>> {
@@ -1864,6 +1875,28 @@ fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
     v
 }
 
+fn workflow_items<'a>(names: &'a [String], running: Option<&'a str>) -> Vec<Item<'a>> {
+    let mut v = Vec::new();
+    if let Some(status) = running {
+        v.push(Item::Label(status));
+        v.push(Item::Cmd(ID_WORKFLOW_STOP, t!("Anhalten", "Stop")));
+        v.push(Item::Sep);
+    }
+    v.extend(names.iter().enumerate().map(|(i, n)| Item::Cmd(WORKFLOW_IDS + i, n.as_str())));
+    if !names.is_empty() {
+        v.push(Item::Sep);
+    }
+    v.push(Item::Cmd(ID_WORKFLOW_NEW, t!("Neu …", "New…")));
+    if !names.is_empty() {
+        v.push(Item::Cmd(ID_WORKFLOW_RENAME, t!("Umbenennen …", "Rename…")));
+        v.push(Item::Cmd(ID_WORKFLOW_EDIT, t!("Bearbeiten …", "Edit…")));
+        v.push(Item::Cmd(ID_WORKFLOW_DELETE, t!("Löschen …", "Delete…")));
+    }
+    v.push(Item::Cmd(ID_WORKFLOW_EXAMPLES, t!("Beispiele hinzufügen", "Add examples")));
+    v.push(Item::Cmd(ID_WORKFLOW_FOLDER, t!("Ordner öffnen", "Open folder")));
+    v
+}
+
 /// Switch auto-hide of the taskbar (bar menu, Command Center).
 pub unsafe fn set_autohide(on: bool) {
     crate::shell::choose_autohide(on);
@@ -1872,7 +1905,9 @@ pub unsafe fn set_autohide(on: bool) {
 
 unsafe fn bar_menu(hwnd: HWND) {
     manual_edits();
-    let workspaces = crate::workspace::list();
+    let workspaces = crate::named::WORKSPACES.list();
+    let workflows = crate::named::WORKFLOWS.list();
+    let running = crate::workflow::status();
     use crate::i18n::LangSetting;
     use crate::settings::StartLogo;
     let s = crate::settings::get();
@@ -1927,6 +1962,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
         Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
+        Item::Sub(t!("Workflows", "Workflows"), workflow_items(&workflows, running.as_deref())),
         crate::zones::menu(),
         Item::Sub(t!("Bildschirme", "Displays"), screens),
         Item::Sub(
@@ -2019,7 +2055,18 @@ unsafe fn bar_menu(hwnd: HWND) {
         ID_WORKSPACE_RENAME => crate::command::open_with(t!("arbeitsbereich umbenennen ", "rename workspace ")),
         ID_WORKSPACE_EDIT => crate::command::open_with(t!("arbeitsbereich bearbeiten ", "edit workspace ")),
         ID_WORKSPACE_DELETE => crate::command::open_with(t!("arbeitsbereich löschen ", "delete workspace ")),
-        32 => crate::workspace::open_folder(),
+        32 => crate::named::WORKSPACES.open_folder(),
+        ID_WORKFLOW_NEW => crate::command::open_with(t!("neuer workflow ", "new workflow ")),
+        ID_WORKFLOW_RENAME => crate::command::open_with(t!("workflow umbenennen ", "rename workflow ")),
+        ID_WORKFLOW_EDIT => crate::command::open_with(t!("workflow bearbeiten ", "edit workflow ")),
+        ID_WORKFLOW_DELETE => crate::command::open_with(t!("workflow löschen ", "delete workflow ")),
+        ID_WORKFLOW_FOLDER => crate::named::WORKFLOWS.open_folder(),
+        ID_WORKFLOW_EXAMPLES => {
+            crate::workflow::add_examples();
+            crate::command::open_with("workflow");
+        }
+        ID_WORKFLOW_STOP => crate::workflow::cancel(),
+        n if (WORKFLOW_IDS..WORKFLOW_IDS + workflows.len()).contains(&n) => crate::workflow::start_or_ask(&workflows[n - WORKFLOW_IDS]),
         n if crate::zones::command(n) => {}
         n if (WORKSPACE_IDS..WORKSPACE_IDS + workspaces.len()).contains(&n) => crate::workspace::restore(workspaces[n - WORKSPACE_IDS].clone()),
         25 => set_language(LangSetting::Auto),
@@ -5466,9 +5513,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_BAR_TARGET => {
-            if let Some(t) = crate::shortcuts::target(wp) {
-                crate::workspace::restore(t.name);
+            match crate::shortcuts::target(wp) {
+                Some(t) if t.kind == "workflow" => crate::workflow::start_or_ask(&t.name),
+                Some(t) => crate::workspace::restore(t.name),
+                None => {}
             }
+            0
+        }
+        WM_BAR_CALL => {
+            crate::workflow::run_calls();
             0
         }
         WM_BAR_FULLSCREEN => {

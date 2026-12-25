@@ -204,95 +204,14 @@ fn parse(text: &str) -> Recipe {
     r
 }
 
+use crate::named::{valid_name, WORKSPACES};
+
 fn dir() -> Option<std::path::PathBuf> {
-    crate::util::data_dir().map(|d| d.join("workspaces"))
-}
-
-/// The first 20 saved workspaces, for the bar menu.
-pub fn list() -> Vec<String> {
-    let mut v = all();
-    v.truncate(20);
-    v
-}
-
-/// Namen der gespeicherten Rezepte (ohne .txt), sortiert.
-pub fn all() -> Vec<String> {
-    let Some(d) = dir() else { return vec![] };
-    let mut v: Vec<String> = std::fs::read_dir(d)
-        .map(|r| {
-            r.flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    (p.extension().is_some_and(|x| x.eq_ignore_ascii_case("txt"))).then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten()
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort_by_key(|n| n.to_lowercase());
-    v
-}
-
-/// A name that can be a file name (pure). Returns it trimmed.
-pub fn valid_name(name: &str) -> Result<String, String> {
-    let n = name.trim();
-    let stem = n.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
-    if n.is_empty() || n.chars().count() > 60 || n.ends_with('.') || device || n.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)) {
-        return Err(t!("Dieser Name geht nicht als Dateiname", "This name cannot be used as a file name").into());
-    }
-    Ok(n.to_string())
+    WORKSPACES.dir()
 }
 
 fn file_of(name: &str) -> Option<std::path::PathBuf> {
-    Some(dir()?.join(format!("{}.txt", valid_name(name).ok()?)))
-}
-
-/// Into the recycle bin, so that a deleted or replaced workspace can be
-/// brought back.
-unsafe fn recycle(path: &std::path::Path) -> bool {
-    use windows_sys::Win32::UI::Shell::{SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW};
-    // A list of paths: ends with an empty one.
-    let mut from = w16(&path.to_string_lossy());
-    from.push(0);
-    let mut op: SHFILEOPSTRUCTW = std::mem::zeroed();
-    op.wFunc = FO_DELETE;
-    op.pFrom = from.as_ptr();
-    op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
-    SHFileOperationW(&mut op) == 0 && op.fAnyOperationsAborted == 0
-}
-
-/// Delete a workspace (into the recycle bin). The caller has asked the user.
-pub unsafe fn delete(name: &str) -> Result<(), String> {
-    let path = file_of(name).filter(|p| p.is_file()).ok_or(t!("Diesen Arbeitsbereich gibt es nicht mehr", "This workspace no longer exists"))?;
-    if recycle(&path) {
-        log("Arbeitsbereich gelöscht (Papierkorb)");
-        return Ok(());
-    }
-    Err(t!("Der Arbeitsbereich ließ sich nicht löschen", "The workspace could not be deleted").into())
-}
-
-/// Rename a workspace; its shortcut in shortcuts.txt follows.
-pub fn rename(old: &str, new: &str) -> Result<String, String> {
-    let new = valid_name(new)?;
-    let from = file_of(old).filter(|p| p.is_file()).ok_or(t!("Diesen Arbeitsbereich gibt es nicht mehr", "This workspace no longer exists"))?;
-    let to = file_of(&new).ok_or(t!("Kein Speicherort", "No place to save"))?;
-    // Only the case changes: then the target is the same file.
-    if to.exists() && old.trim().to_lowercase() != new.to_lowercase() {
-        return Err(tf!("„{}“ gibt es schon", "\"{}\" already exists", new));
-    }
-    std::fs::rename(from, to).map_err(|e| {
-        log(&format!("Arbeitsbereich nicht umbenannt: {e}"));
-        t!("Der Arbeitsbereich ließ sich nicht umbenennen", "The workspace could not be renamed").to_string()
-    })?;
-    crate::shortcuts::rename_target("workspace", old.trim(), &new);
-    Ok(new)
-}
-
-/// Open the recipe in Notepad.
-pub unsafe fn edit(name: &str) {
-    if let Some(p) = file_of(name).filter(|p| p.is_file()) {
-        crate::util::shell_open("notepad.exe", &format!("\"{}\"", p.display()), SW_SHOWNORMAL);
-    }
+    WORKSPACES.file(name)
 }
 
 /// Befehlszeile eines fremden Prozesses (ProcessCommandLineInformation, ab
@@ -474,7 +393,7 @@ unsafe fn command_of(h: HWND, exe: &str, aumid: Option<String>, folder: Option<&
 
 /// Add one window to a saved workspace.
 pub unsafe fn add_window(name: &str, h: HWND) -> Result<(), String> {
-    let path = file_of(name).filter(|p| p.is_file()).ok_or(t!("Diesen Arbeitsbereich gibt es nicht mehr", "This workspace no longer exists"))?;
+    let path = file_of(name).filter(|p| p.is_file()).ok_or_else(|| crate::named::gone(name))?;
     if IsWindow(h) == 0 || !crate::bar::is_task_window(h) {
         return Err(t!("Kein App-Fenster aktiv", "No app window is active").into());
     }
@@ -586,26 +505,18 @@ pub unsafe fn save(name: Option<&str>) -> Result<SaveReport, String> {
         }
         return Err(failed());
     }
-    if replaces && !recycle(&aside) {
+    if replaces && !crate::named::recycle(&aside) {
         log("Arbeitsbereich: alte Fassung blieb als „.previous.txt“ liegen");
     }
     log(&format!("Arbeitsbereich gespeichert: {windows} Fenster auf {count} Desktops"));
     if name.is_none() {
-        edit(&new_name);
+        WORKSPACES.edit(&new_name);
     }
     Ok(SaveReport { name: new_name, windows, skipped })
 }
 
-/// Ordner der Rezepte als Ordnerfenster öffnen.
-pub unsafe fn open_folder() {
-    if let Some(d) = dir() {
-        let _ = std::fs::create_dir_all(&d);
-        crate::util::shell_open("explorer.exe", &format!("\"{}\"", d.display()), SW_SHOWNORMAL);
-    }
-}
-
 /// Alle Aufgaben-Fenster einer exe (alle Desktops), noch nicht vergeben.
-unsafe fn windows_of(exe: &str, used: &[isize]) -> Vec<HWND> {
+pub unsafe fn windows_of(exe: &str, used: &[isize]) -> Vec<HWND> {
     crate::vdesk::all_windows()
         .into_iter()
         .map(|(h, _)| h)
@@ -647,17 +558,17 @@ unsafe fn apply(h: HWND, place: Place, work: RECT) {
 
 /// What a restore achieved, for the note on screen.
 #[derive(Default)]
-struct Outcome {
+pub struct Outcome {
     ready: usize,
     /// Programs without a window, folders that are gone.
-    missing: Vec<String>,
+    pub missing: Vec<String>,
     /// Lines of the recipe that were not understood.
     errors: usize,
 }
 
 impl Outcome {
     /// Second line of the note.
-    fn text(&self) -> String {
+    pub fn text(&self) -> String {
         let mut s = match self.ready {
             1 => t!("1 Fenster an seinem Platz", "1 window in place").to_string(),
             n => tf!("{} Fenster an ihrem Platz", "{} windows in place", n),
@@ -674,6 +585,27 @@ impl Outcome {
         }
         s
     }
+}
+
+/// Place the window of a program, waiting up to 20 s for it (workflows; not on
+/// the UI thread). `target` as in a recipe: "left", "max@2", "10,10,50,50".
+pub unsafe fn place_window(target: &str, exe: &str, cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+    let (place, display) = parse_target(target).ok_or(t!("Unbekannter Platz", "Unknown place"))?;
+    let t = std::time::Instant::now();
+    loop {
+        if let Some(&h) = windows_of(&exe.to_ascii_lowercase(), &[]).first() {
+            apply(h, place, Displays::now().work(display));
+            return Ok(());
+        }
+        if cancelled() || t.elapsed().as_secs() >= 20 {
+            return Err(tf!("kein Fenster von {}", "no window of {}", exe));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
+pub fn valid_target(target: &str) -> bool {
+    parse_target(target).is_some()
 }
 
 /// Counts restores: a newer one ends the one that is still running.
@@ -700,109 +632,120 @@ fn report(title: &str, text: String, front: isize) {
 
 /// Rezept wiederherstellen (eigener Thread).
 pub fn restore(name: String) {
-    let run = RUN.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || unsafe {
         let _com = crate::util::ComGuard::sta();
-        let Some(text) = file_of(&name).and_then(|p| std::fs::read_to_string(p).ok()) else {
-            log("Arbeitsbereich: Rezept nicht lesbar");
-            report(&name, t!("Diesen Arbeitsbereich gibt es nicht mehr", "This workspace no longer exists").into(), 0);
-            return;
-        };
-        let recipe = parse(&text);
-        for e in recipe.errors.iter().take(10) {
-            log(&format!("Arbeitsbereich: {e}"));
+        match restore_now(&name, &|| false) {
+            Ok(Some((out, front))) => report(&name, out.text(), front),
+            // A newer restore took over and reports for itself.
+            Ok(None) => {}
+            Err(e) => report(&name, e, 0),
         }
-        let current = || RUN.load(Ordering::Relaxed) == run;
-        // Eigene Desktops gibt es nur im Shell-Modus; sonst alles auf den aktuellen.
-        let own_desktops = crate::shellmode::active();
-        if own_desktops {
-            crate::vdesk::ensure_count(recipe.desks.len());
-        }
-        let displays = Displays::now();
-        let wants_folders = !recipe.folders.is_empty() || recipe.desks.iter().flatten().any(|l| l.exe == "explorer.exe");
-        let folders = if wants_folders { explorer_folders() } else { Vec::new() };
-        let mut out = Outcome { errors: recipe.errors.len(), ..Default::default() };
-        let mut used: Vec<isize> = Vec::new();
-        let mut started: Vec<(HWND, &Line)> = Vec::new();
-        for (desk, lines) in recipe.desks.iter().enumerate() {
-            for line in lines {
-                if !current() {
-                    return;
-                }
-                let open = windows_of(&line.exe, &used);
-                // A File Explorer window only counts if it shows this folder.
-                let reuse = if line.exe == "explorer.exe" {
-                    open.iter().find(|&&h| folders.iter().any(|(w, p)| *w == h as isize && same_folder(&folder_command(p), &line.command))).copied()
-                } else {
-                    open.first().copied()
-                };
-                let h = if reuse.is_some() {
-                    reuse
-                } else if launch(&line.command) {
-                    // Auf das neue Fenster warten (höchstens 20 s, nur während
-                    // des Wiederherstellens).
-                    let t = std::time::Instant::now();
-                    let mut found = None;
-                    while found.is_none() && t.elapsed().as_secs() < 20 && current() {
-                        std::thread::sleep(std::time::Duration::from_millis(300));
-                        found = windows_of(&line.exe, &used).into_iter().find(|h| !open.contains(h));
-                    }
-                    if let Some(h) = found {
-                        started.push((h, line));
-                    }
-                    found
-                } else {
-                    None
-                };
-                let Some(h) = h else {
-                    if !out.missing.contains(&line.exe) {
-                        out.missing.push(line.exe.clone());
-                    }
-                    continue;
-                };
-                used.push(h as isize);
-                out.ready += 1;
-                apply(h, line.place, displays.work(line.display));
-                if own_desktops {
-                    crate::vdesk::assign(h, desk);
-                }
-            }
-        }
-        // Some programs move their window again right after showing it.
-        if !started.is_empty() {
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            for (h, line) in &started {
-                apply(*h, line.place, displays.work(line.display));
-            }
-        }
-        if !current() {
-            return;
-        }
-        if recipe.minimize_others {
-            for h in crate::vdesk::visible_windows() {
-                if !used.contains(&(h as isize)) && IsIconic(h) == 0 {
-                    ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
-                }
-            }
-        }
-        // In front of the other windows, the first of the recipe on top.
-        for &h in used.iter().rev() {
-            SetWindowPos(h as HWND, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-        }
-        for f in recipe.folders.iter().filter(|f| !folders.iter().any(|(_, p)| same_folder(p, f))) {
-            // Never a file: opening a program would start it.
-            if !std::path::Path::new(f).is_dir() || !crate::util::shell_exec("open", f, "") {
-                out.missing.push(f.clone());
-            }
-        }
-        for u in &recipe.urls {
-            if !crate::util::shell_exec("open", u, "") {
-                out.missing.push(u.clone());
-            }
-        }
-        log(&format!("Arbeitsbereich wiederhergestellt: {} Fenster, davon {} gestartet, {} nicht geöffnet", out.ready, started.len(), out.missing.len()));
-        report(&name, out.text(), used.first().copied().unwrap_or(0));
     });
+}
+
+/// Restore and wait until it is done (not on the UI thread). Returns the
+/// outcome and the window to bring to the front; `None` if it was cancelled or
+/// a newer restore took over.
+pub unsafe fn restore_now(name: &str, cancelled: &dyn Fn() -> bool) -> Result<Option<(Outcome, isize)>, String> {
+    let run = RUN.fetch_add(1, Ordering::Relaxed) + 1;
+    let Some(text) = file_of(name).and_then(|p| std::fs::read_to_string(p).ok()) else {
+        log("Arbeitsbereich: Rezept nicht lesbar");
+        return Err(crate::named::gone(name));
+    };
+    let recipe = parse(&text);
+    for e in recipe.errors.iter().take(10) {
+        log(&format!("Arbeitsbereich: {e}"));
+    }
+    let current = || RUN.load(Ordering::Relaxed) == run && !cancelled();
+    // Eigene Desktops gibt es nur im Shell-Modus; sonst alles auf den aktuellen.
+    let own_desktops = crate::shellmode::active();
+    if own_desktops {
+        crate::vdesk::ensure_count(recipe.desks.len());
+    }
+    let displays = Displays::now();
+    let wants_folders = !recipe.folders.is_empty() || recipe.desks.iter().flatten().any(|l| l.exe == "explorer.exe");
+    let folders = if wants_folders { explorer_folders() } else { Vec::new() };
+    let mut out = Outcome { errors: recipe.errors.len(), ..Default::default() };
+    let mut used: Vec<isize> = Vec::new();
+    let mut started: Vec<(HWND, &Line)> = Vec::new();
+    for (desk, lines) in recipe.desks.iter().enumerate() {
+        for line in lines {
+            if !current() {
+                return Ok(None);
+            }
+            let open = windows_of(&line.exe, &used);
+            // A File Explorer window only counts if it shows this folder.
+            let reuse = if line.exe == "explorer.exe" {
+                open.iter().find(|&&h| folders.iter().any(|(w, p)| *w == h as isize && same_folder(&folder_command(p), &line.command))).copied()
+            } else {
+                open.first().copied()
+            };
+            let h = if reuse.is_some() {
+                reuse
+            } else if launch(&line.command) {
+                // Auf das neue Fenster warten (höchstens 20 s, nur während
+                // des Wiederherstellens).
+                let t = std::time::Instant::now();
+                let mut found = None;
+                while found.is_none() && t.elapsed().as_secs() < 20 && current() {
+                    std::thread::sleep(std::time::Duration::from_millis(300));
+                    found = windows_of(&line.exe, &used).into_iter().find(|h| !open.contains(h));
+                }
+                if let Some(h) = found {
+                    started.push((h, line));
+                }
+                found
+            } else {
+                None
+            };
+            let Some(h) = h else {
+                if !out.missing.contains(&line.exe) {
+                    out.missing.push(line.exe.clone());
+                }
+                continue;
+            };
+            used.push(h as isize);
+            out.ready += 1;
+            apply(h, line.place, displays.work(line.display));
+            if own_desktops {
+                crate::vdesk::assign(h, desk);
+            }
+        }
+    }
+    // Some programs move their window again right after showing it.
+    if !started.is_empty() {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        for (h, line) in &started {
+            apply(*h, line.place, displays.work(line.display));
+        }
+    }
+    if !current() {
+        return Ok(None);
+    }
+    if recipe.minimize_others {
+        for h in crate::vdesk::visible_windows() {
+            if !used.contains(&(h as isize)) && IsIconic(h) == 0 {
+                ShowWindowAsync(h, SW_SHOWMINNOACTIVE);
+            }
+        }
+    }
+    // In front of the other windows, the first of the recipe on top.
+    for &h in used.iter().rev() {
+        SetWindowPos(h as HWND, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+    }
+    for f in recipe.folders.iter().filter(|f| !folders.iter().any(|(_, p)| same_folder(p, f))) {
+        // Never a file: opening a program would start it.
+        if !std::path::Path::new(f).is_dir() || !crate::util::shell_exec("open", f, "") {
+            out.missing.push(f.clone());
+        }
+    }
+    for u in &recipe.urls {
+        if !crate::util::shell_exec("open", u, "") {
+            out.missing.push(u.clone());
+        }
+    }
+    log(&format!("Arbeitsbereich wiederhergestellt: {} Fenster, davon {} gestartet, {} nicht geöffnet", out.ready, started.len(), out.missing.len()));
+    Ok(Some((out, used.first().copied().unwrap_or(0))))
 }
 
 // ------------------------------------------------------------ Standby
@@ -920,15 +863,6 @@ mod tests {
     #[test]
     fn header_is_only_comments() {
         assert_eq!(parse(HEADER), Recipe::default());
-    }
-
-    #[test]
-    fn names_must_be_file_names() {
-        assert_eq!(valid_name("  Mein Projekt 2 ").as_deref(), Ok("Mein Projekt 2"));
-        for bad in ["", "  ", "..", "a/b", "..\\x", "a:b", "nul", "COM1", "con.x", "x.", "a\nb", &"x".repeat(61)] {
-            assert!(valid_name(bad).is_err(), "{bad:?}");
-        }
-        assert!(valid_name("Common").is_ok() && valid_name("Console").is_ok());
     }
 
     #[test]

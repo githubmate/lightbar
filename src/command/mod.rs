@@ -20,7 +20,7 @@ pub mod history;
 mod providers;
 mod ui;
 
-pub use ui::{open_with, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
+pub use ui::{open_with, set, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
 
 /// Section a command is listed under. The order breaks ties between sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,6 +28,7 @@ pub enum Category {
     Recent,
     App,
     Window,
+    Workflow,
     Workspace,
     System,
     Lightbar,
@@ -43,6 +44,7 @@ impl Category {
             Category::Recent => t!("Zuletzt verwendet", "Recent"),
             Category::App => t!("Apps", "Apps"),
             Category::Window => t!("Offene Fenster", "Open windows"),
+            Category::Workflow => t!("Workflows", "Workflows"),
             Category::Workspace => t!("Arbeitsbereiche", "Workspaces"),
             Category::System => t!("System", "System"),
             Category::Lightbar => t!("Lightbar", "Lightbar"),
@@ -50,6 +52,22 @@ impl Category {
             Category::File => t!("Dateien", "Files"),
             Category::Web => t!("Web", "Web"),
             Category::Ai => t!("KI", "AI"),
+        }
+    }
+}
+
+/// Things the user names (`named`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Workspace,
+    Workflow,
+}
+
+impl Kind {
+    pub fn store(self) -> &'static crate::named::Store {
+        match self {
+            Kind::Workspace => &crate::named::WORKSPACES,
+            Kind::Workflow => &crate::named::WORKFLOWS,
         }
     }
 }
@@ -67,9 +85,14 @@ pub enum Action {
     /// Save the current windows. Without a name it gets the date. `replace`:
     /// a workspace of that name exists.
     SaveWorkspace { name: Option<String>, replace: bool },
-    DeleteWorkspace(String),
-    RenameWorkspace(String, String),
-    EditWorkspace(String),
+    Delete(Kind, String),
+    Rename(Kind, String, String),
+    Edit(Kind, String),
+    /// Workflow and what the user has to confirm before it runs.
+    Workflow(String, Vec<String>),
+    CancelWorkflow,
+    NewWorkflow(String),
+    ExampleWorkflows,
     /// Add the window that was active before the palette.
     AddToWorkspace(String),
     /// Put this text into the search box (for commands that need a value).
@@ -98,7 +121,8 @@ impl Action {
     pub fn needs_confirmation(&self) -> bool {
         match self {
             Action::Power(id) => crate::menus::ends_session(*id),
-            Action::DeleteWorkspace(_) | Action::SaveWorkspace { replace: true, .. } => true,
+            Action::Delete(..) | Action::SaveWorkspace { replace: true, .. } => true,
+            Action::Workflow(_, risks) => !risks.is_empty(),
             _ => false,
         }
     }
@@ -120,8 +144,10 @@ impl Action {
                 | Action::Presentation(_)
                 | Action::ClearHistory
                 | Action::SaveWorkspace { name: Some(_), .. }
-                | Action::DeleteWorkspace(_)
-                | Action::RenameWorkspace(..)
+                | Action::Delete(..)
+                | Action::Rename(..)
+                | Action::CancelWorkflow
+                | Action::ExampleWorkflows
                 | Action::AddToWorkspace(_)
         )
     }
@@ -154,6 +180,7 @@ pub enum Scope {
     Window,
     Setting,
     Workspace,
+    Workflow,
     File,
     Web,
 }
@@ -163,6 +190,7 @@ const SCOPES: &[(Scope, &[&str])] = &[
     (Scope::Window, &["switch", "window", "go", "fenster", "wechsle", "wechseln"]),
     (Scope::Setting, &["settings", "setting", "einstellungen", "einstellung"]),
     (Scope::Workspace, &["workspace", "ws", "arbeitsbereich"]),
+    (Scope::Workflow, &["workflow", "wf"]),
     (Scope::File, &["search", "find", "file", "files", "suche", "suchen", "finde", "datei", "dateien"]),
     (Scope::Web, &["web", "google"]),
 ];
@@ -238,6 +266,9 @@ pub struct Data {
     pub apps: Vec<AppInfo>,
     pub windows: Vec<WindowInfo>,
     pub workspaces: Vec<String>,
+    pub workflows: Vec<crate::workflow::Info>,
+    /// Status of the running workflow.
+    pub running: Option<String>,
     /// Recently used documents (title, path of the shortcut).
     pub recent: Vec<(String, String)>,
     /// Index results and the text they belong to.
@@ -519,19 +550,40 @@ mod tests {
         assert_eq!(replace, Action::SaveWorkspace { name: Some("Coding".into()), replace: true });
         assert!(replace.needs_confirmation());
         assert!(first("delete workspace design").needs_confirmation());
-        assert_eq!(first("arbeitsbereich löschen design"), Action::DeleteWorkspace("Design".into()));
-        assert_eq!(first("rename workspace coding to Work"), Action::RenameWorkspace("Coding".into(), "Work".into()));
-        assert_eq!(first("rename workspace coding to go to Travel"), Action::RenameWorkspace("Coding to go".into(), "Travel".into()));
+        assert_eq!(first("arbeitsbereich löschen design"), Action::Delete(Kind::Workspace, "Design".into()));
+        assert_eq!(first("rename workspace coding to Work"), Action::Rename(Kind::Workspace, "Coding".into(), "Work".into()));
+        assert_eq!(first("rename workspace coding to go to Travel"), Action::Rename(Kind::Workspace, "Coding to go".into(), "Travel".into()));
         assert!(matches!(first("rename workspace design"), Action::Complete(t) if t.contains("Design")));
-        assert_eq!(first("edit workspace des"), Action::EditWorkspace("Design".into()));
+        assert_eq!(first("edit workspace des"), Action::Edit(Kind::Workspace, "Design".into()));
         assert_eq!(first("add to workspace design"), Action::AddToWorkspace("Design".into()));
         assert!(matches!(first("save workspace"), Action::Complete(_)));
         // Opening stays the normal reading, and a single word is never a deletion.
         assert_eq!(first("workspace design"), Action::Workspace("Design".into()));
         for t in ["delete", "design", "coding"] {
-            assert!(!results(&d, t).iter().flat_map(|(_, v)| v).any(|c| matches!(c.action, Action::DeleteWorkspace(_))), "{t}");
+            assert!(!results(&d, t).iter().flat_map(|(_, v)| v).any(|c| matches!(c.action, Action::Delete(..))), "{t}");
         }
         // Without workspaces there is nothing to rename or delete.
         assert!(!results(&Data::default(), "delete works").iter().flat_map(|(_, v)| v).any(|c| matches!(c.action, Action::Complete(_))));
+    }
+
+    #[test]
+    fn workflows_start_ask_and_stop() {
+        let info = |name: &str, risks: &[&str]| crate::workflow::Info { name: name.into(), description: String::new(), risks: risks.iter().map(|r| r.to_string()).collect() };
+        let mut d = Data { workflows: vec![info("Coding Mode", &[]), info("Backup", &["runs backup.cmd"])], ..Default::default() };
+        let first = |d: &Data, t: &str| results(d, t).first().map(|(_, v)| v[0].action.clone()).unwrap();
+        assert_eq!(first(&d, "workflow coding"), Action::Workflow("Coding Mode".into(), vec![]));
+        assert!(!first(&d, "workflow coding").needs_confirmation());
+        assert!(first(&d, "backup").needs_confirmation());
+        assert_eq!(first(&d, "new workflow Evening"), Action::NewWorkflow("Evening".into()));
+        // An existing one is opened, never replaced.
+        assert_eq!(first(&d, "new workflow backup"), Action::Edit(Kind::Workflow, "Backup".into()));
+        assert_eq!(first(&d, "delete workflow backup"), Action::Delete(Kind::Workflow, "Backup".into()));
+        assert_eq!(first(&d, "workflow umbenennen backup in Sicherung"), Action::Rename(Kind::Workflow, "Backup".into(), "Sicherung".into()));
+        // The word alone lists the workflows before the commands around them.
+        assert!(matches!(first(&d, "workflow"), Action::Workflow(..)));
+        d.running = Some("Backup: step 1 of 2".into());
+        assert_eq!(first(&d, "workflow"), Action::CancelWorkflow);
+        assert_eq!(first(&d, "stop workflow"), Action::CancelWorkflow);
+        assert_eq!(first(&d, "workflow backup"), first(&d, "backup"));
     }
 }

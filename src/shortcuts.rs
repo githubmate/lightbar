@@ -6,7 +6,8 @@
 //! Nur Kombinationen mit Win: Lightbars Tastaturhook sieht nur diese. Win+1…0
 //! (Apps der Leiste) sind fest wie bei Windows.
 //!
-//! A workspace can have a shortcut of its own: `workspace Coding = Win+Alt+F1`.
+//! A workspace or workflow can have a shortcut of its own:
+//! `workspace Coding = Win+Alt+F1`.
 //! These lines have no default and go after the built-in actions, which win if
 //! both use the same keys.
 //!
@@ -107,7 +108,7 @@ pub struct Target {
     pub name: String,
 }
 
-const KINDS: &[&str] = &["workspace"];
+const KINDS: &[&str] = &["workspace", "workflow"];
 
 /// "workspace Coding" → target. `None` if the first word is not a kind.
 fn parse_target(s: &str) -> Option<Target> {
@@ -325,8 +326,9 @@ fn template() -> String {
          # \"none\" switches a shortcut off (Windows then handles the keys).\n\
          # Win+1...0 (taskbar apps) are fixed. Changes apply the next time you press Win.\n\
          # Errors are written to lightbar.log.\n\
-         # A saved workspace can have its own shortcut:\n\
-         # workspace Coding = Win+Alt+F1\n\n",
+         # A workspace or workflow can have its own shortcut:\n\
+         # workspace Coding = Win+Alt+F1\n\
+         # workflow Focus Mode = Win+Alt+F2\n\n",
     );
     for (name, _, default, what) in TABLE {
         s.push_str(&format!("# {what}\n{name} = {default}\n"));
