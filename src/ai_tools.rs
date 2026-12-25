@@ -123,7 +123,7 @@ pub fn parse(name: &str, args: &str) -> Result<Call, String> {
 }
 
 /// Nur http(s), keine Leer- oder Steuerzeichen, kein Benutzer:Passwort@.
-fn check_url(url: &str) -> Result<String, String> {
+pub fn check_url(url: &str) -> Result<String, String> {
     let lower = url.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://")).ok_or(t!("Nur http:// und https:// sind erlaubt", "Only http:// and https:// are allowed"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");

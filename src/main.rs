@@ -19,6 +19,7 @@ mod battery;
 mod bar;
 mod calendar;
 mod clockfmt;
+mod command;
 mod crop;
 mod chat;
 mod destlist;

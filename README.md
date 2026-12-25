@@ -51,6 +51,7 @@ Honest answer, based on what was measured and built – including where it is *n
 
 - **Taskbar** – apps grouped by AppUserModelID like Windows 11, pinning, drag & drop reordering, live window previews (DWM thumbnails) that stay open while you close several windows, Win+1…9, middle-click for a new instance, mouse wheel to cycle a group's windows, jump lists (recent and frequent files) in the right-click menu
 - **Start menu** – all apps including Store apps, pinned apps, recently used files, search across apps, settings and files (Windows Search index), web search fallback, power and account menus; right-click an app to pin it, run it as administrator, open its page in Windows Settings (Store and other packaged apps) or uninstall it
+- **Command Center** – Win+Alt+Space opens a keyboard-first palette over the current app: start apps, switch to open windows, open workspaces, files and Windows settings, and run commands such as `volume 30`, `brightness 60`, `mute`, `night light` or `lock` (English and German). Fuzzy matching finds `vsc` or a mistyped name. Tab jumps between sections, Ctrl+Enter starts an app as administrator, Esc goes back; signing out, restarting and shutting down need a second Enter. Works offline; web search and the optional AI are only used when you pick their row. Remembers which commands you used last (never what you typed, files or window titles) in `%APPDATA%\Lightbar\commands.txt`; right-click the bar → *Command Center* to turn it off, stop remembering or clear the history (`command_center=` and `command_history=` in settings.txt; the shortcut is `command_center` in shortcuts.txt)
 - **Keyboard** – Win opens the Start menu; Win+S search, Win+X power-user menu, Win+A quick settings, Win+T moves keyboard focus into the taskbar (arrow keys, Enter, context-menu key, Esc)
 - **Crop and Lock** – Win+Ctrl+Shift+T, then drag a region of the active window: it stays as its own small live window (DWM thumbnail, no pixels copied; nothing runs while no crop window is open). Drag it by its content, resize keeps the aspect ratio, double-click shows the original window, *Always on top* (on by default) is in its window menu; it closes when the original window closes. Esc or right-click cancels the selection
 - **Screen readers** – UI Automation provider: the taskbar is exposed as a toolbar whose buttons have names, descriptions and can be invoked (Narrator, NVDA)
@@ -73,6 +74,8 @@ Honest answer, based on what was measured and built – including where it is *n
 - **Watchdog** – a small companion process restarts Lightbar if it crashes or stops responding, and brings back the Windows taskbar if that keeps failing, so you are never left without a taskbar
 - Start button: Lightbar orb, Windows logo or Tux (right-click → Startsymbol)
 - Your Windows account picture in the Start menu, with the initial as fallback (right-click → Startmenü → Profilbild anzeigen; hidden in presentation mode)
+
+How the code is organised and what is planned next: [docs/architecture.md](docs/architecture.md).
 
 ## Performance
 

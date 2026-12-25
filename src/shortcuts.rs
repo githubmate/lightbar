@@ -54,6 +54,7 @@ pub enum Named {
     Cast,
     Settings,
     Screenshot,
+    CommandCenter,
 }
 
 /// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
@@ -90,6 +91,7 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("cast", Named::Cast, "Win+K", "Connect to a wireless display (shell mode)"),
     ("settings", Named::Settings, "Win+I", "Settings (shell mode)"),
     ("screenshot", Named::Screenshot, "Win+PrintScreen", "Save the whole screen to Pictures\\Screenshots (shell mode)"),
+    ("command_center", Named::CommandCenter, "Win+Alt+Space", "Command Center: search and run apps, windows, settings, workspaces and commands"),
 ];
 
 /// (Taste, Zusatztasten) → Aktion.

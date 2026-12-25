@@ -135,6 +135,8 @@ pub const WM_BAR_PASTE: u32 = WM_APP + 96;
 pub const WM_BAR_FULLSCREEN: u32 = WM_APP + 110;
 /// Win+E, Win+R, Win+P … im Shell-Modus: wParam = `shellkeys::Key`.
 pub const WM_BAR_SHELLKEY: u32 = WM_APP + 111;
+/// Open or close the Command Center (Win+Alt+Space, `command`).
+pub const WM_BAR_COMMAND: u32 = WM_APP + 112;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1847,6 +1849,12 @@ fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
     v
 }
 
+/// Switch auto-hide of the taskbar (bar menu, Command Center).
+pub unsafe fn set_autohide(on: bool) {
+    crate::shell::choose_autohide(on);
+    sync_autohide();
+}
+
 unsafe fn bar_menu(hwnd: HWND) {
     manual_edits();
     let workspaces = crate::workspace::list();
@@ -1899,6 +1907,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
         Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
+        crate::command::menu(&s),
         crate::awake::menu(&awake_end),
         Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
@@ -1956,10 +1965,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         24 => crate::display::set_task_view(!crate::display::task_view_button()),
         // Wie in Windows (Personalisierung → Taskleiste); mit übernommener
         // Windows-Leiste nur als gemerkter Originalzustand (siehe `autohide_wanted`).
-        29 => {
-            crate::shell::choose_autohide(!autohide_on());
-            sync_autohide();
-        }
+        29 => set_autohide(!autohide_on()),
         15 => crate::settings::update(|s| {
             s.show_usage = !s.show_usage;
             // Beide Dienste abgewählt hieße: Anzeige bleibt trotzdem unsichtbar.
@@ -1983,6 +1989,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         37 => crate::apphost::toggle(),
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}
+        n if crate::command::command(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);
@@ -5429,6 +5436,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             crate::paste::handle(wp, lp);
             0
         }
+        WM_BAR_COMMAND => {
+            crate::command::toggle();
+            0
+        }
         WM_BAR_FULLSCREEN => {
             crate::winstyle::toggle_foreground();
             // Der Vordergrund bleibt derselbe: Ausblenden der Leiste selbst prüfen.
@@ -7032,30 +7043,8 @@ mod render {
                 }
                 y += bh + px(dpi, 6);
             }
-            // 24-bit-BMP schreiben (wie in start.rs).
-            let row = ((w * 3 + 3) & !3) as usize;
-            let mut bi: BITMAPINFO = zeroed();
-            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = w;
-            bi.bmiHeader.biHeight = h;
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 24;
-            let mut pixels = vec![0u8; row * h as usize];
             SelectObject(dc, old);
-            GetDIBits(dc, bmp, 0, h as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-            let mut out = Vec::new();
-            out.extend_from_slice(b"BM");
-            out.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
-            out.extend_from_slice(&[0; 4]);
-            out.extend_from_slice(&54u32.to_le_bytes());
-            out.extend_from_slice(&40u32.to_le_bytes());
-            out.extend_from_slice(&w.to_le_bytes());
-            out.extend_from_slice(&h.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&24u16.to_le_bytes());
-            out.extend_from_slice(&[0; 24]);
-            out.extend_from_slice(&pixels);
-            std::fs::write(path, out).unwrap();
+            save_bmp(dc, bmp, w, h, &path);
             DeleteObject(bmp);
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);

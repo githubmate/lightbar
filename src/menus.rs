@@ -138,11 +138,11 @@ unsafe fn track(owner: HWND, menu: HMENU, pt: POINT, align: u32) -> usize {
     cmd as usize
 }
 
-const P_LOCK: usize = 901;
-const P_LOGOFF: usize = 902;
-const P_SLEEP: usize = 903;
-const P_RESTART: usize = 904;
-const P_SHUTDOWN: usize = 905;
+pub const P_LOCK: usize = 901;
+pub const P_LOGOFF: usize = 902;
+pub const P_SLEEP: usize = 903;
+pub const P_RESTART: usize = 904;
+pub const P_SHUTDOWN: usize = 905;
 
 fn power_items() -> Vec<Item<'static>> {
     vec![
@@ -153,6 +153,11 @@ fn power_items() -> Vec<Item<'static>> {
         Item::Cmd(P_RESTART, t!("Neu starten", "Restart")),
         Item::Cmd(P_SHUTDOWN, t!("Herunterfahren", "Shut down")),
     ]
+}
+
+/// Closes all programs (sign out, restart, shut down).
+pub fn ends_session(id: usize) -> bool {
+    matches!(id, P_LOGOFF | P_RESTART | P_SHUTDOWN)
 }
 
 /// Führt eine Energie-Aktion aus; `false`, wenn die ID keine war.
