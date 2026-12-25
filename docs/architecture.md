@@ -43,11 +43,22 @@ Decisions:
 - The palette has no fade-in, so that it is there at once.
 - AI is one more row at the end, shown only when it has been set up. Everything else works offline.
 
+## Milestone 2: Workspaces
+
+`workspace.rs` keeps its recipe files and gets more lines: a display number (`left@2`), `folder | …`, `url | …` and `others | minimize`. Older recipes stay valid; an older Lightbar skips the new lines.
+
+- Saving, renaming, editing, deleting and adding a window are commands of the workspace provider, so there is no separate window to manage them. The bar menu opens the palette with the command already typed.
+- Replaced and deleted recipes go to the recycle bin.
+- Restoring runs on its own thread, a newer restore ends an older one, and the result comes back to the UI thread as a note (`notice.rs`, a window that exists only while it is visible).
+- File Explorer's folders come from the documented `IShellWindows`, asked on a thread of its own with a time limit, because Explorer may hang.
+- `folder` lines only open folders and `url` lines only `http(s)`, so neither can start a program.
+- `shortcuts.txt` accepts lines with a name (`workspace Coding = Win+Alt+F1`). The same mechanism is meant for workflows.
+- A workspace is a list of windows that Lightbar manages. Windows' virtual desktops have no public interface for creating or arranging them, so Lightbar does not pretend to control them; in shell mode a recipe uses Lightbar's own desktops.
+
 ## Plan for the next milestones
 
-Each is its own pull request and leaves the earlier features working.
+Each is its own commit and leaves the earlier features working.
 
-2. **Workspaces**: extend the recipe format with `folder =` and `url =` lines (older recipes stay valid), rename and delete with confirmation, a result that lists what could not be restored. Logical workspaces stay separate from Windows' virtual desktops, which have no public interface for creating or arranging them.
 3. **Workflows**: text files with one action per line, run step by step on a worker thread, with cancel, status and errors. Actions come from a fixed list. Anything that runs a program with arguments, or closes something, asks first.
 4. **Activity timeline**: off by default, local, fed by the window events the bar already receives. Pause, clear, excluded apps and title words. No keystrokes, screenshots or clipboard.
 5. **Cross-app actions**: actions for dropped or copied files, links and text, through Windows' own file associations.
@@ -55,6 +66,7 @@ Each is its own pull request and leaves the earlier features working.
 
 ## Limits
 
+- A workspace reuses any open window of the same program; it cannot tell two browser profiles or two documents apart.
 - Browser tabs and the inner state of apps cannot be restored; apps offer no general interface for it.
 - Windows of programs running as administrator cannot be moved or read by Lightbar.
 - Changing the brightness works for the built-in display only.

@@ -137,6 +137,10 @@ pub const WM_BAR_FULLSCREEN: u32 = WM_APP + 110;
 pub const WM_BAR_SHELLKEY: u32 = WM_APP + 111;
 /// Open or close the Command Center (Win+Alt+Space, `command`).
 pub const WM_BAR_COMMAND: u32 = WM_APP + 112;
+/// A workspace has been restored (`workspace::show_report`).
+pub const WM_BAR_WORKSPACE: u32 = WM_APP + 113;
+/// Shortcut of something the user named; wParam: `shortcuts::target`.
+pub const WM_BAR_TARGET: u32 = WM_APP + 114;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -1828,6 +1832,11 @@ unsafe fn set_language(l: crate::i18n::LangSetting) {
 const MONITOR_IDS: usize = 50;
 /// Menü-IDs der gespeicherten Arbeitsbereiche (höchstens 20).
 const WORKSPACE_IDS: usize = 200;
+/// They continue in the Command Center, which asks for the name.
+const ID_WORKSPACE_SAVE: usize = 1010;
+const ID_WORKSPACE_RENAME: usize = 1011;
+const ID_WORKSPACE_EDIT: usize = 1012;
+const ID_WORKSPACE_DELETE: usize = 1013;
 
 /// Untermenü „Snips“ (nur Shell-Modus): wohin Win+Shift+S speichert.
 fn snip_items<'a>(s: &crate::settings::Settings, label: &'a str) -> Vec<Item<'a>> {
@@ -1845,6 +1854,12 @@ fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
         v.push(Item::Sep);
     }
     v.push(Item::Cmd(31, t!("Aktuelle Anordnung speichern", "Save current layout")));
+    v.push(Item::Cmd(ID_WORKSPACE_SAVE, t!("Speichern unter …", "Save as…")));
+    if !names.is_empty() {
+        v.push(Item::Cmd(ID_WORKSPACE_RENAME, t!("Umbenennen …", "Rename…")));
+        v.push(Item::Cmd(ID_WORKSPACE_EDIT, t!("Bearbeiten …", "Edit…")));
+        v.push(Item::Cmd(ID_WORKSPACE_DELETE, t!("Löschen …", "Delete…")));
+    }
     v.push(Item::Cmd(32, t!("Ordner öffnen", "Open folder")));
     v
 }
@@ -1996,8 +2011,14 @@ unsafe fn bar_menu(hwnd: HWND) {
             apply_transparency_all();
         }
         31 => {
-            crate::workspace::save_current();
+            if let Err(e) = crate::workspace::save(None) {
+                crate::notice::show(t!("Arbeitsbereiche", "Workspaces"), &e);
+            }
         }
+        ID_WORKSPACE_SAVE => crate::command::open_with(t!("arbeitsbereich speichern ", "save workspace ")),
+        ID_WORKSPACE_RENAME => crate::command::open_with(t!("arbeitsbereich umbenennen ", "rename workspace ")),
+        ID_WORKSPACE_EDIT => crate::command::open_with(t!("arbeitsbereich bearbeiten ", "edit workspace ")),
+        ID_WORKSPACE_DELETE => crate::command::open_with(t!("arbeitsbereich löschen ", "delete workspace ")),
         32 => crate::workspace::open_folder(),
         n if crate::zones::command(n) => {}
         n if (WORKSPACE_IDS..WORKSPACE_IDS + workspaces.len()).contains(&n) => crate::workspace::restore(workspaces[n - WORKSPACE_IDS].clone()),
@@ -5438,6 +5459,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_COMMAND => {
             crate::command::toggle();
+            0
+        }
+        WM_BAR_WORKSPACE => {
+            crate::workspace::show_report();
+            0
+        }
+        WM_BAR_TARGET => {
+            if let Some(t) = crate::shortcuts::target(wp) {
+                crate::workspace::restore(t.name);
+            }
             0
         }
         WM_BAR_FULLSCREEN => {

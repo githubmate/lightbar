@@ -30,6 +30,7 @@ mod jumplist;
 mod kbd;
 mod keyhook;
 mod menus;
+mod notice;
 mod preview;
 mod package;
 mod paste;

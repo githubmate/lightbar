@@ -114,8 +114,113 @@ impl Workspaces {
     }
 }
 
+/// What can be done with a workspace besides opening it. The first phrase of
+/// each language is the one the palette completes to.
+#[derive(Clone, Copy, PartialEq)]
+enum Verb {
+    Save,
+    Rename,
+    Delete,
+    Edit,
+    Add,
+}
+
+const VERBS: &[(Verb, &str, &str, &[&str])] = &[
+    (Verb::Save, "arbeitsbereich speichern", "save workspace", &["workspace save", "save workspace as", "new workspace", "neuer arbeitsbereich"]),
+    (Verb::Rename, "arbeitsbereich umbenennen", "rename workspace", &["workspace rename"]),
+    (Verb::Delete, "arbeitsbereich löschen", "delete workspace", &["workspace delete", "remove workspace"]),
+    (Verb::Edit, "arbeitsbereich bearbeiten", "edit workspace", &["workspace edit"]),
+    (Verb::Add, "fenster zu arbeitsbereich", "add to workspace", &["add window to workspace", "workspace add"]),
+];
+
+/// Rest of `text` after `prefix`, ignoring case; the prefix must end at a word.
+fn after<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let mut chars = text.char_indices();
+    for p in prefix.chars() {
+        let (_, c) = chars.next()?;
+        if !c.to_lowercase().eq(p.to_lowercase()) {
+            return None;
+        }
+    }
+    let rest = chars.as_str();
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// "rename workspace A to B" → (Rename, "A to B"). The longest phrase counts.
+fn verb(text: &str) -> Option<(Verb, &str)> {
+    VERBS
+        .iter()
+        .flat_map(|(v, de, en, more)| [*de, *en].into_iter().chain(more.iter().copied()).map(move |p| (*v, p)))
+        .filter_map(|(v, p)| after(text, p).map(|rest| (p.len(), v, rest)))
+        .max_by_key(|(len, ..)| *len)
+        .map(|(_, v, rest)| (v, rest))
+}
+
+impl Workspaces {
+    fn manage(title: String, detail: &str, glyph: &'static str, action: Action) -> Command {
+        Command { id: None, title, detail: detail.into(), category: Category::Workspace, glyph, icon: None, action }
+    }
+
+    /// Commands for "save/rename/delete/edit/add … workspace …".
+    fn verbs(data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        /// Above everything the words would find on their own.
+        const TOP: u32 = 3000;
+        let Some((verb, rest)) = verb(&query.raw) else {
+            // Half typed: offer to complete it.
+            if query.lower.chars().count() >= 3 {
+                for (v, de, en, _) in VERBS.iter().filter(|v| v.0 == Verb::Save || !data.workspaces.is_empty()) {
+                    if *v != Verb::Save && (de.starts_with(&query.lower) || en.starts_with(&query.lower)) {
+                        let phrase = local(de, en);
+                        let mut title: String = phrase.chars().take(1).flat_map(char::to_uppercase).collect();
+                        title.extend(phrase.chars().skip(1));
+                        out.push(Hit { score: 650, command: Workspaces::manage(format!("{title} …"), "", "\u{E8A9}", Action::Complete(format!("{phrase} "))) });
+                    }
+                }
+            }
+            return;
+        };
+        if verb == Verb::Save {
+            let command = if rest.is_empty() {
+                Workspaces::manage(t!("Namen für den Arbeitsbereich eingeben …", "Type a name for the workspace…").into(), "", "\u{E74E}", Action::Complete(format!("{} ", query.raw)))
+            } else {
+                let old = data.workspaces.iter().find(|w| w.to_lowercase() == rest.to_lowercase());
+                let title = match old {
+                    Some(w) => tf!("Arbeitsbereich „{}“ ersetzen", "Replace workspace \"{}\"", w),
+                    None => tf!("Als Arbeitsbereich „{}“ speichern", "Save as workspace \"{}\"", rest),
+                };
+                Workspaces::manage(title, t!("aktuelle Fenster", "current windows"), "\u{E74E}", Action::SaveWorkspace { name: Some(old.cloned().unwrap_or_else(|| rest.to_string())), replace: old.is_some() })
+            };
+            out.push(Hit { score: TOP, command });
+            return;
+        }
+        if verb == Verb::Rename {
+            // The longest name that fits: names may contain "to".
+            let named = data.workspaces.iter().filter_map(|w| after(rest, w).map(|r| (w, r))).max_by_key(|(w, _)| w.len());
+            if let Some((old, new)) = named.and_then(|(w, r)| ["to", "in", "zu", "nach"].iter().find_map(|s| after(r, s)).map(|new| (w, new))) {
+                if !new.is_empty() {
+                    let title = tf!("„{}“ in „{}“ umbenennen", "Rename \"{}\" to \"{}\"", old, new);
+                    out.push(Hit { score: TOP, command: Workspaces::manage(title, "", "\u{E8AC}", Action::RenameWorkspace(old.clone(), new.to_string())) });
+                    return;
+                }
+            }
+        }
+        let wanted = rest.to_lowercase();
+        for w in &data.workspaces {
+            let Some(score) = (if wanted.is_empty() || after(rest, w).is_some() { Some(900) } else { fuzzy::score(&w.to_lowercase(), &wanted) }) else { continue };
+            let command = match verb {
+                Verb::Rename => Workspaces::manage(tf!("„{}“ umbenennen …", "Rename \"{}\"…", w), t!("neuen Namen eingeben", "type the new name"), "\u{E8AC}", Action::Complete(tf!("arbeitsbereich umbenennen {} in ", "rename workspace {} to ", w))),
+                Verb::Delete => Workspaces::manage(tf!("„{}“ löschen", "Delete \"{}\"", w), t!("in den Papierkorb", "to the recycle bin"), "\u{E74D}", Action::DeleteWorkspace(w.clone())),
+                Verb::Edit => Workspaces::manage(tf!("„{}“ bearbeiten", "Edit \"{}\"", w), t!("im Editor", "in Notepad"), "\u{E70F}", Action::EditWorkspace(w.clone())),
+                _ => Workspaces::manage(tf!("Aktives Fenster zu „{}“ hinzufügen", "Add the active window to \"{}\"", w), "", "\u{E710}", Action::AddToWorkspace(w.clone())),
+            };
+            out.push(Hit { score: TOP + score, command });
+        }
+    }
+}
+
 impl Provider for Workspaces {
     fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        Workspaces::verbs(data, query, out);
         for name in &data.workspaces {
             let lower = name.to_lowercase();
             // "workspace" alone lists them all.
@@ -171,12 +276,12 @@ impl Provider for System {
         value(
             VOLUME,
             &|v| system(tf!("Lautstärke auf {} %", "Set volume to {} %", v), String::new(), "\u{E767}", Action::Volume(v)),
-            system(t!("Lautstärke …", "Volume …").into(), tf!("jetzt {} %", "now {} %", data.volume), "\u{E767}", Action::Complete(t!("lautstärke ", "volume "))),
+            system(t!("Lautstärke …", "Volume …").into(), tf!("jetzt {} %", "now {} %", data.volume), "\u{E767}", Action::Complete(t!("lautstärke ", "volume ").into())),
         );
         value(
             BRIGHTNESS,
             &|v| system(tf!("Helligkeit auf {} %", "Set brightness to {} %", v), t!("eingebauter Bildschirm", "built-in display").into(), "\u{E706}", Action::Brightness(v)),
-            system(t!("Helligkeit …", "Brightness …").into(), t!("Wert eingeben, z. B. 70", "type a value, e.g. 70").into(), "\u{E706}", Action::Complete(t!("helligkeit ", "brightness "))),
+            system(t!("Helligkeit …", "Brightness …").into(), t!("Wert eingeben, z. B. 70", "type a value, e.g. 70").into(), "\u{E706}", Action::Complete(t!("helligkeit ", "brightness ").into())),
         );
 
         let mut toggle = |words: &[&str], command: Command| {
@@ -249,7 +354,7 @@ static FIXED: &[Entry] = {
         entry("fullscreen", "Aktives Fenster als Vollbild", "Full screen for the active window", "fullscreen|vollbild", Lightbar, "\u{E740}", Action::Bar(bar::WM_BAR_FULLSCREEN, 0), false),
         entry("shortcuts", "Tastenkürzel anpassen", "Customize shortcuts", "keyboard|hotkeys|tastatur", Lightbar, "\u{E765}", Action::EditShortcuts, false),
         entry("clear-history", "Befehlsverlauf löschen", "Clear command history", "forget recent commands", Lightbar, "\u{E74D}", Action::ClearHistory, false),
-        entry("save-workspace", "Aktuelle Anordnung als Arbeitsbereich speichern", "Save current layout as workspace", "save workspace|new workspace|arbeitsbereich speichern", Workspace, "\u{E74E}", Action::SaveWorkspace, false),
+        entry("save-workspace", "Aktuelle Anordnung als Arbeitsbereich speichern", "Save current layout as workspace", "save workspace|new workspace|arbeitsbereich speichern", Workspace, "\u{E74E}", Action::SaveWorkspace { name: None, replace: false }, false),
         entry("desktop", "Desktop anzeigen", "Show desktop", "minimize all|alle minimieren", Lightbar, "\u{E8FC}", Action::Bar(bar::WM_BAR_DESKTOP, 0), true),
         entry("task-view", "Aufgabenansicht", "Task View", "windows overview|virtual desktops", Lightbar, "\u{E7C4}", Action::Bar(bar::WM_BAR_TASKVIEW, 0), true),
         entry("desktop-new", "Neuer Desktop", "New desktop", "virtual desktop|virtueller desktop", Lightbar, "\u{E710}", Action::Bar(bar::WM_BAR_VDESK, 0), true),

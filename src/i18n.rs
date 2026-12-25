@@ -161,6 +161,7 @@ mod tests {
         ("kbd.rs", include_str!("kbd.rs")),
         ("main.rs", include_str!("main.rs")),
         ("menus.rs", include_str!("menus.rs")),
+        ("notice.rs", include_str!("notice.rs")),
         ("preview.rs", include_str!("preview.rs")),
         ("quick.rs", include_str!("quick.rs")),
         ("shell.rs", include_str!("shell.rs")),

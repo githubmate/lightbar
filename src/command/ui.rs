@@ -294,7 +294,7 @@ unsafe fn quick_data() -> Data {
     let mut d = Data {
         shell: crate::shellmode::active(),
         ai: crate::ai::enabled(),
-        workspaces: crate::workspace::list(),
+        workspaces: crate::workspace::all(),
         history: if crate::settings::get().command_history { super::history::load() } else { Vec::new() },
         ..Data::default()
     };
@@ -317,6 +317,19 @@ unsafe fn load(h: HWND) {
 }
 
 // ------------------------------------------------------- Open and close
+
+/// Open the palette with a text already typed (bar menu).
+pub unsafe fn open_with(text: &str) {
+    if !visible() {
+        open();
+    }
+    with(|st| {
+        st.text = text.to_string();
+        st.select_all = false;
+        refresh(st, false);
+    });
+    InvalidateRect(hwnd(), null(), 0);
+}
 
 /// Open the palette, or close it if it is open.
 pub unsafe fn toggle() {
@@ -457,10 +470,21 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         // Read outside the borrow: these calls may dispatch messages.
         let mut data = with(|st| std::mem::take(&mut st.data)).unwrap_or_default();
         read_values(&mut data);
+        // These list, name or remove workspaces: start over with the new list.
+        let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::DeleteWorkspace(_) | Action::RenameWorkspace(..) | Action::AddToWorkspace(_));
+        if manages {
+            data.workspaces = crate::workspace::all();
+        }
         with(|st| {
             st.data = data;
             if let Action::Complete(text) = c.action {
-                st.text = text.into();
+                st.text = text;
+                refresh(st, false);
+            } else if manages {
+                if status.as_ref().is_some_and(|s| !s.1) {
+                    st.text.clear();
+                }
+                st.status = status;
                 refresh(st, false);
             } else {
                 st.status = status;
@@ -478,7 +502,7 @@ unsafe fn run_selected(h: HWND, admin: bool) {
         return;
     }
     // Tools for the active window need that window in front again.
-    close(matches!(c.action, Action::Bar(..) | Action::SaveWorkspace));
+    close(matches!(c.action, Action::Bar(..) | Action::SaveWorkspace { .. }));
     execute(c.action, admin);
 }
 
@@ -541,6 +565,25 @@ unsafe fn adjust(a: &Action) -> Option<(String, bool)> {
             super::history::clear();
             ok(t!("Befehlsverlauf gelöscht", "Command history cleared").into())
         }
+        Action::SaveWorkspace { ref name, .. } => match crate::workspace::save(name.as_deref()) {
+            Ok(saved) => ok(saved.text()),
+            Err(e) => failed(&e),
+        },
+        Action::DeleteWorkspace(ref name) => match crate::workspace::delete(name) {
+            Ok(()) => ok(tf!("„{}“ liegt im Papierkorb", "\"{}\" is in the recycle bin", name)),
+            Err(e) => failed(&e),
+        },
+        Action::RenameWorkspace(ref old, ref new) => match crate::workspace::rename(old, new) {
+            Ok(new) => ok(tf!("Heißt jetzt „{}“", "Now called \"{}\"", new)),
+            Err(e) => failed(&e),
+        },
+        Action::AddToWorkspace(ref name) => {
+            let h = with(|st| st.previous).unwrap_or(0) as HWND;
+            match crate::workspace::add_window(name, h) {
+                Ok(()) => ok(tf!("Zu „{}“ hinzugefügt", "Added to \"{}\"", name)),
+                Err(e) => failed(&e),
+            }
+        }
         _ => None,
     }
 }
@@ -567,9 +610,12 @@ unsafe fn execute(a: Action, admin: bool) {
             force_foreground(h);
         }
         Action::Workspace(name) => crate::workspace::restore(name),
-        Action::SaveWorkspace => {
-            crate::workspace::save_current();
+        Action::SaveWorkspace { name, .. } => {
+            if let Err(e) = crate::workspace::save(name.as_deref()) {
+                crate::notice::show(t!("Arbeitsbereiche", "Workspaces"), &e);
+            }
         }
+        Action::EditWorkspace(name) => crate::workspace::edit(&name),
         Action::Bar(msg, wp) => {
             PostMessageW(crate::bar::hwnd(), msg, wp, 0);
         }
@@ -590,6 +636,9 @@ unsafe fn execute(a: Action, admin: bool) {
         | Action::Awake(_)
         | Action::Autohide(_)
         | Action::Presentation(_)
+        | Action::DeleteWorkspace(_)
+        | Action::RenameWorkspace(..)
+        | Action::AddToWorkspace(_)
         | Action::ClearHistory => {}
     }
 }

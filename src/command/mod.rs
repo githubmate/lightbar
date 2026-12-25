@@ -20,7 +20,7 @@ pub mod history;
 mod providers;
 mod ui;
 
-pub use ui::{toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
+pub use ui::{open_with, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
 
 /// Section a command is listed under. The order breaks ties between sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,9 +64,16 @@ pub enum Action {
     /// Window handle and the Lightbar desktop it is on.
     Window(isize, usize),
     Workspace(String),
-    SaveWorkspace,
+    /// Save the current windows. Without a name it gets the date. `replace`:
+    /// a workspace of that name exists.
+    SaveWorkspace { name: Option<String>, replace: bool },
+    DeleteWorkspace(String),
+    RenameWorkspace(String, String),
+    EditWorkspace(String),
+    /// Add the window that was active before the palette.
+    AddToWorkspace(String),
     /// Put this text into the search box (for commands that need a value).
-    Complete(&'static str),
+    Complete(String),
     Volume(u8),
     Brightness(u8),
     Mute(bool),
@@ -87,9 +94,13 @@ pub enum Action {
 }
 
 impl Action {
-    /// Ends the session or loses unsaved work: asks once more.
+    /// Ends the session, or deletes or replaces something: asks once more.
     pub fn needs_confirmation(&self) -> bool {
-        matches!(self, Action::Power(id) if crate::menus::ends_session(*id))
+        match self {
+            Action::Power(id) => crate::menus::ends_session(*id),
+            Action::DeleteWorkspace(_) | Action::SaveWorkspace { replace: true, .. } => true,
+            _ => false,
+        }
     }
 
     /// The palette stays open and shows the outcome, so that the value can be
@@ -108,6 +119,10 @@ impl Action {
                 | Action::Autohide(_)
                 | Action::Presentation(_)
                 | Action::ClearHistory
+                | Action::SaveWorkspace { name: Some(_), .. }
+                | Action::DeleteWorkspace(_)
+                | Action::RenameWorkspace(..)
+                | Action::AddToWorkspace(_)
         )
     }
 }
@@ -474,7 +489,7 @@ mod tests {
     #[test]
     fn remembered_ids_resolve_to_the_same_command() {
         let d = data();
-        for text in ["chrome", "design", "bluetooth", "lock", "save workspace"] {
+        for text in ["chrome", "design", "bluetooth", "lock", "save current layout"] {
             let c = results(&d, text)[0].1[0].clone();
             let id = c.id.clone().unwrap_or_else(|| panic!("{text} has no id"));
             assert_eq!(providers::ALL.iter().find_map(|p| p.resolve(&d, &id)).map(|r| r.action), Some(c.action));
@@ -492,5 +507,31 @@ mod tests {
         d.ai = true;
         assert!(results(&d, "why is the sky blue").iter().any(|(c, _)| *c == Category::Ai));
         assert_eq!(results(&d, "?volume 50")[0].0, Category::Ai);
+    }
+
+    #[test]
+    fn workspaces_can_be_managed() {
+        let d = Data { workspaces: vec!["Coding".into(), "Coding to go".into(), "Design".into()], ..Default::default() };
+        let first = |t: &str| results(&d, t).first().map(|(_, v)| v[0].action.clone()).unwrap();
+        assert_eq!(first("save workspace My Work"), Action::SaveWorkspace { name: Some("My Work".into()), replace: false });
+        // Replacing and deleting ask first, renaming does not lose anything.
+        let replace = first("Save Workspace coding");
+        assert_eq!(replace, Action::SaveWorkspace { name: Some("Coding".into()), replace: true });
+        assert!(replace.needs_confirmation());
+        assert!(first("delete workspace design").needs_confirmation());
+        assert_eq!(first("arbeitsbereich löschen design"), Action::DeleteWorkspace("Design".into()));
+        assert_eq!(first("rename workspace coding to Work"), Action::RenameWorkspace("Coding".into(), "Work".into()));
+        assert_eq!(first("rename workspace coding to go to Travel"), Action::RenameWorkspace("Coding to go".into(), "Travel".into()));
+        assert!(matches!(first("rename workspace design"), Action::Complete(t) if t.contains("Design")));
+        assert_eq!(first("edit workspace des"), Action::EditWorkspace("Design".into()));
+        assert_eq!(first("add to workspace design"), Action::AddToWorkspace("Design".into()));
+        assert!(matches!(first("save workspace"), Action::Complete(_)));
+        // Opening stays the normal reading, and a single word is never a deletion.
+        assert_eq!(first("workspace design"), Action::Workspace("Design".into()));
+        for t in ["delete", "design", "coding"] {
+            assert!(!results(&d, t).iter().flat_map(|(_, v)| v).any(|c| matches!(c.action, Action::DeleteWorkspace(_))), "{t}");
+        }
+        // Without workspaces there is nothing to rename or delete.
+        assert!(!results(&Data::default(), "delete works").iter().flat_map(|(_, v)| v).any(|c| matches!(c.action, Action::Complete(_))));
     }
 }

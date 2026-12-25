@@ -89,6 +89,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
         Action::Zone(next) => (bar::hwnd(), bar::WM_BAR_ZONE, next as usize),
         Action::Command => (bar::hwnd(), bar::WM_BAR_COMMAND, 0),
+        Action::Custom(i) => (bar::hwnd(), bar::WM_BAR_TARGET, i),
         Action::Shell(k) => (bar::hwnd(), bar::WM_BAR_SHELLKEY, k as usize),
     })
 }
@@ -128,6 +129,8 @@ enum Action {
     Shell(crate::shellkeys::Key),
     /// Win+Alt+Space: Command Center (`command`).
     Command,
+    /// Shortcut of something the user named (`shortcuts::target`).
+    Custom(usize),
 }
 
 /// Welche Win-Kombination wir selbst bedienen (testbar). Zahlen 1…9 und
@@ -173,6 +176,7 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::Settings => Action::Shell(Key::Settings),
             N::Screenshot => Action::Shell(Key::Screenshot),
             N::CommandCenter => Action::Command,
+            N::Custom(i) => Action::Custom(i),
         });
     }
     let nth = match vk {
@@ -318,7 +322,7 @@ unsafe extern "system" fn hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
                 // Alt allein gedrückt und wieder losgelassen öffnet in vielen Apps
                 // die Menüleiste – die geschluckte Zahl dazwischen sieht die App
                 // nicht. Eine unbelegte Taste dazwischen verhindert das.
-                if down && (msg == bar::WM_BAR_NUM_JUMP || msg == bar::WM_BAR_ZONE || (matches!(msg, bar::WM_BAR_PASTE | bar::WM_BAR_COMMAND) && modifiers().2)) {
+                if down && (msg == bar::WM_BAR_NUM_JUMP || msg == bar::WM_BAR_ZONE || (matches!(msg, bar::WM_BAR_PASTE | bar::WM_BAR_COMMAND | bar::WM_BAR_TARGET) && modifiers().2)) {
                     send_keys(&[(VK_MASK, false), (VK_MASK, true)]);
                 }
                 // Nur beim ersten Druck auslösen: Tastenwiederholung beim
