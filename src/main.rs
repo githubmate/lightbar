@@ -7,6 +7,7 @@
 
 #[macro_use]
 mod i18n;
+mod activity;
 mod ai;
 mod ai_tools;
 mod anim;

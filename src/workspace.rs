@@ -616,6 +616,9 @@ static REPORT: Mutex<Option<(String, String, isize)>> = Mutex::new(None);
 /// `WM_BAR_WORKSPACE`: show how the restore went.
 pub unsafe fn show_report() {
     let Some((title, text, front)) = REPORT.lock().ok().and_then(|mut r| r.take()) else { return };
+    if front != 0 {
+        crate::activity::note_workspace(&title);
+    }
     let h = front as HWND;
     if front != 0 && IsWindow(h) != 0 && IsWindowVisible(h) != 0 {
         crate::util::force_foreground(h);

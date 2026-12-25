@@ -67,6 +67,9 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
     if a == Action::Command && !crate::settings::get().command_center {
         return None;
     }
+    if a == Action::Timeline && !crate::settings::get().activity {
+        return None;
+    }
     Some(match a {
         Action::Search => (start::hwnd(), start::WM_TOGGLE, 1),
         Action::WinX => (bar::hwnd(), bar::WM_BAR_WINX, 0),
@@ -89,6 +92,7 @@ unsafe fn shortcut(vk: u16, mods: (bool, bool, bool)) -> Option<(HWND, u32, usiz
         Action::Crop => (bar::hwnd(), crate::crop::WM_BAR_CROP, 0),
         Action::Zone(next) => (bar::hwnd(), bar::WM_BAR_ZONE, next as usize),
         Action::Command => (bar::hwnd(), bar::WM_BAR_COMMAND, 0),
+        Action::Timeline => (bar::hwnd(), bar::WM_BAR_COMMAND, 1),
         Action::Custom(i) => (bar::hwnd(), bar::WM_BAR_TARGET, i),
         Action::Shell(k) => (bar::hwnd(), bar::WM_BAR_SHELLKEY, k as usize),
     })
@@ -129,6 +133,8 @@ enum Action {
     Shell(crate::shellkeys::Key),
     /// Win+Alt+Space: Command Center (`command`).
     Command,
+    /// Win+Alt+Y: activity timeline.
+    Timeline,
     /// Shortcut of something the user named (`shortcuts::target`).
     Custom(usize),
 }
@@ -176,6 +182,7 @@ fn action(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Action> {
             N::Settings => Action::Shell(Key::Settings),
             N::Screenshot => Action::Shell(Key::Screenshot),
             N::CommandCenter => Action::Command,
+            N::Timeline => Action::Timeline,
             N::Custom(i) => Action::Custom(i),
         });
     }

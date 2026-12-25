@@ -299,6 +299,13 @@ pub struct Settings {
     pub command_center: bool,
     /// Remember which commands were used there (ids only, commands.txt).
     pub command_history: bool,
+    /// Record the activity timeline (only if the user switched it on).
+    pub activity: bool,
+    /// Paused by the user; stays so after a restart.
+    pub activity_paused: bool,
+    pub activity_titles: bool,
+    /// Days the timeline is kept.
+    pub activity_days: u32,
 }
 
 /// Obergrenze für `bar_transparency`.
@@ -306,7 +313,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), store_apps: true, command_center: true, command_history: true };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), store_apps: true, command_center: true, command_history: true, activity: false, activity_paused: false, activity_titles: true, activity_days: 14 };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -359,6 +366,10 @@ const KNOWN: &[&str] = &[
     "store_apps",
     "command_center",
     "command_history",
+    "activity",
+    "activity_paused",
+    "activity_titles",
+    "activity_days",
 ];
 
 /// Nächste erlaubte Stufe der Schriftgröße (von Hand eingetragene Werte).
@@ -428,6 +439,10 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             "store_apps" => s.store_apps = on,
             "command_center" => s.command_center = on,
             "command_history" => s.command_history = on,
+            "activity" => s.activity = on,
+            "activity_paused" => s.activity_paused = on,
+            "activity_titles" => s.activity_titles = on,
+            "activity_days" => s.activity_days = v.parse().ok().filter(|d| (1..=365).contains(d)).unwrap_or(DEFAULTS.activity_days),
             _ => {
                 let seen = extra.iter().any(|l| l.split_once('=').is_some_and(|(e, _)| e.trim() == k));
                 if !k.is_empty() && !KNOWN.contains(&k) && !seen {
@@ -443,7 +458,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\nnight_light={}\nsnip_folder={}\nstore_apps={}\ncommand_center={}\ncommand_history={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\nnight_light={}\nsnip_folder={}\nstore_apps={}\ncommand_center={}\ncommand_history={}\nactivity={}\nactivity_paused={}\nactivity_titles={}\nactivity_days={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -482,7 +497,11 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.snip_folder.replace(['\r', '\n'], ""),
         b(s.store_apps),
         b(s.command_center),
-        b(s.command_history)
+        b(s.command_history),
+        b(s.activity),
+        b(s.activity_paused),
+        b(s.activity_titles),
+        s.activity_days
     );
     for line in extra {
         text.push_str(line);
@@ -620,6 +639,17 @@ mod tests {
         let (s, extra) = parse("store_apps=0\n");
         assert!(!s.store_apps && extra.is_empty());
         assert!(!parse(&serialize(&s, &[])).0.store_apps);
+    }
+
+    #[test]
+    fn activity_is_off_until_switched_on() {
+        let (s, _) = parse("mono_tray=1\n");
+        assert!(!s.activity && !s.activity_paused && s.activity_titles && s.activity_days == 14);
+        let (s, extra) = parse("activity=1\nactivity_paused=1\nactivity_titles=0\nactivity_days=30\n");
+        assert!(extra.is_empty());
+        let (s, _) = parse(&serialize(&s, &extra));
+        assert!(s.activity && s.activity_paused && !s.activity_titles && s.activity_days == 30);
+        assert_eq!(parse("activity_days=0\n").0.activity_days, 14);
     }
 
     #[test]

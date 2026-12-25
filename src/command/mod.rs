@@ -18,9 +18,10 @@
 mod fuzzy;
 pub mod history;
 mod providers;
+pub use providers::timeline_controls;
 mod ui;
 
-pub use ui::{open_with, set, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
+pub use ui::{open_timeline, open_with, toggle_timeline, set, toggle, ui_focus, ui_invoke, ui_nodes, ui_query, ui_set_focus, ui_set_query, visible};
 
 /// Section a command is listed under. The order breaks ties between sections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -113,6 +114,16 @@ pub enum Action {
     Presentation(bool),
     EditShortcuts,
     ClearHistory,
+    /// Open the activity timeline with this search.
+    Timeline(String),
+    /// Entry of the timeline: its window, or its program.
+    Reopen { app: String, title: String },
+    /// Timeline by program or by time.
+    TimelineByApp(bool),
+    ActivityOn(bool),
+    ActivityPause(bool),
+    ActivityExclusions,
+    ClearActivity,
     Ask(String),
 }
 
@@ -121,7 +132,7 @@ impl Action {
     pub fn needs_confirmation(&self) -> bool {
         match self {
             Action::Power(id) => crate::menus::ends_session(*id),
-            Action::Delete(..) | Action::SaveWorkspace { replace: true, .. } => true,
+            Action::Delete(..) | Action::SaveWorkspace { replace: true, .. } | Action::ClearActivity => true,
             Action::Workflow(_, risks) => !risks.is_empty(),
             _ => false,
         }
@@ -143,6 +154,11 @@ impl Action {
                 | Action::Autohide(_)
                 | Action::Presentation(_)
                 | Action::ClearHistory
+                | Action::Timeline(_)
+                | Action::TimelineByApp(_)
+                | Action::ActivityOn(_)
+                | Action::ActivityPause(_)
+                | Action::ClearActivity
                 | Action::SaveWorkspace { name: Some(_), .. }
                 | Action::Delete(..)
                 | Action::Rename(..)
@@ -181,6 +197,7 @@ pub enum Scope {
     Setting,
     Workspace,
     Workflow,
+    Activity,
     File,
     Web,
 }
@@ -191,6 +208,7 @@ const SCOPES: &[(Scope, &[&str])] = &[
     (Scope::Setting, &["settings", "setting", "einstellungen", "einstellung"]),
     (Scope::Workspace, &["workspace", "ws", "arbeitsbereich"]),
     (Scope::Workflow, &["workflow", "wf"]),
+    (Scope::Activity, &["history", "activity", "timeline", "verlauf", "aktivität"]),
     (Scope::File, &["search", "find", "file", "files", "suche", "suchen", "finde", "datei", "dateien"]),
     (Scope::Web, &["web", "google"]),
 ];
@@ -267,6 +285,9 @@ pub struct Data {
     pub windows: Vec<WindowInfo>,
     pub workspaces: Vec<String>,
     pub workflows: Vec<crate::workflow::Info>,
+    /// The activity timeline is switched on; paused.
+    pub activity: bool,
+    pub activity_paused: bool,
     /// Status of the running workflow.
     pub running: Option<String>,
     /// Recently used documents (title, path of the shortcut).
@@ -538,6 +559,15 @@ mod tests {
         d.ai = true;
         assert!(results(&d, "why is the sky blue").iter().any(|(c, _)| *c == Category::Ai));
         assert_eq!(results(&d, "?volume 50")[0].0, Category::Ai);
+    }
+
+    #[test]
+    fn activity_is_searched_only_while_it_is_on() {
+        let first = |on: bool, q: &str| results(&Data { activity: on, ..Data::default() }, q)[0].1[0].action.clone();
+        assert_eq!(first(true, "history budget"), Action::Timeline("budget".into()));
+        assert_eq!(first(true, "activity timeline"), Action::Timeline(String::new()));
+        assert_ne!(first(false, "history budget"), Action::Timeline("budget".into()));
+        assert!(Action::ClearActivity.needs_confirmation());
     }
 
     #[test]

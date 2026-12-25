@@ -60,6 +60,7 @@ pub enum Named {
     Settings,
     Screenshot,
     CommandCenter,
+    Timeline,
     /// Line with a target the user named (`target`), by its position.
     Custom(usize),
 }
@@ -99,6 +100,7 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("settings", Named::Settings, "Win+I", "Settings (shell mode)"),
     ("screenshot", Named::Screenshot, "Win+PrintScreen", "Save the whole screen to Pictures\\Screenshots (shell mode)"),
     ("command_center", Named::CommandCenter, "Win+Alt+Space", "Command Center: search and run apps, windows, settings, workspaces and commands"),
+    ("timeline", Named::Timeline, "Win+Alt+Y", "Activity timeline (while it is switched on)"),
 ];
 
 /// Something the user named: kind ("workspace") and name.

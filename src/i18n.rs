@@ -145,6 +145,7 @@ mod tests {
     //! Platzhalter in beiden Sprachen.
 
     const SOURCES: &[(&str, &str)] = &[
+        ("activity.rs", include_str!("activity.rs")),
         ("ai.rs", include_str!("ai.rs")),
         ("ai_tools.rs", include_str!("ai_tools.rs")),
         ("apps.rs", include_str!("apps.rs")),

@@ -1908,6 +1908,7 @@ unsafe fn bar_menu(hwnd: HWND) {
     let workspaces = crate::named::WORKSPACES.list();
     let workflows = crate::named::WORKFLOWS.list();
     let running = crate::workflow::status();
+    let keep = crate::activity::keep_labels();
     use crate::i18n::LangSetting;
     use crate::settings::StartLogo;
     let s = crate::settings::get();
@@ -1958,6 +1959,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
         crate::command::menu(&s),
+        crate::activity::menu(&s, &keep),
         crate::awake::menu(&awake_end),
         Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
@@ -2041,6 +2043,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}
         n if crate::command::command(n) => {}
+        n if crate::activity::on_menu(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);
@@ -5315,6 +5318,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let exe = exe.rsplit('\\').next().unwrap_or("").to_string();
             PROF_DETAIL.with(|d| *d.borrow_mut().entry(format!("{}:{}:{}", wp & 0x7fff, String::from_utf16_lossy(&cls[..n]), exe)).or_insert(0) += 1);
         }
+        if wp as u32 == HSHELL_REDRAW && hwnd == self::hwnd() {
+            crate::activity::on_title(target);
+        }
         match (wp & 0x7fff) as u32 {
             // Nur Fenster, die auf die Leiste gehören – Hintergrundprozesse erzeugen
             // ständig unsichtbare Fenster (z. B. Konsolen), die uns nichts angehen.
@@ -5505,7 +5511,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_BAR_COMMAND => {
-            crate::command::toggle();
+            if wp == 1 {
+                crate::command::toggle_timeline();
+            } else {
+                crate::command::toggle();
+            }
             0
         }
         WM_BAR_WORKSPACE => {
@@ -5869,6 +5879,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Nach dem Standby kann Windows den Tastaturhook still entfernt haben.
                 if hwnd == self::hwnd() && matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
                     crate::keyhook::reinstall();
+                    crate::activity::on_foreground();
                     // Fensterpositionen nach dem Standby: einmal, wenn die
                     // Bildschirme meist wieder da sind, und später noch einmal.
                     SetTimer(hwnd, TIMER_WAKE_1, 4_000, None);
@@ -5878,6 +5889,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if hwnd == self::hwnd() && wp as u32 == PBT_APMSUSPEND {
                     crate::workspace::on_suspend();
+                    crate::activity::stop();
                 }
                 return 1;
             }
@@ -5888,6 +5900,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_WTSSESSION_CHANGE => {
             if hwnd == self::hwnd() && matches!(wp as u32, WTS_SESSION_UNLOCK | WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT) {
                 crate::keyhook::reinstall();
+                crate::activity::on_foreground();
+            } else if hwnd == self::hwnd() && wp as u32 == WTS_SESSION_LOCK {
+                crate::activity::stop();
             }
             0
         }
@@ -5906,6 +5921,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     secondaries_fullscreen();
                     fit_foreground();
                     kick(hwnd);
+                    if hwnd == self::hwnd() {
+                        crate::activity::on_foreground();
+                    }
                 }
                 _ => {
                     SetTimer(hwnd, TIMER_REFRESH, 150, None);
@@ -6215,6 +6233,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENDSESSION if hwnd == self::hwnd() && wp != 0 => {
             crate::util::log("Sitzung endet – Windows-Taskleiste wiederhergestellt");
+            crate::activity::stop();
             crate::shell::restore();
             0
         }
@@ -6242,6 +6261,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY => {
             crate::util::log("Beendet");
+            crate::activity::stop();
             dragdrop::revoke(hwnd);
             // Zweitleisten zuerst schließen (Liste vorher leeren: ihr WM_DESTROY räumt sonst mit).
             let others = secondaries();

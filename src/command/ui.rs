@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::{Action, Command, Data, Groups, Query, WindowInfo};
+use super::{Action, Category, Command, Data, Groups, Query, WindowInfo};
 use crate::start::{Role, UiNode};
 use crate::util::*;
 
@@ -106,7 +106,20 @@ impl Drop for Icons {
     }
 }
 
+/// What the palette lists.
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Commands,
+    /// The activity timeline, grouped by time or by program.
+    Timeline { by_app: bool },
+}
+
 struct State {
+    page: Page,
+    /// Recorded activities while the timeline is shown.
+    activity: Vec<crate::activity::Entry>,
+    /// Headings of the timeline; commands use the name of their section.
+    headings: Vec<String>,
     dpi: u32,
     fonts: Fonts,
     icons: Icons,
@@ -246,7 +259,20 @@ fn keep_visible(st: &mut State, area: &RECT) {
 /// the user chose it or if only more results arrived (`keep`).
 fn refresh(st: &mut State, keep: bool) {
     let chosen = keep.then(|| nth(&st.groups, st.sel).map(|c| c.action.clone())).flatten();
-    st.groups = super::results(&st.data, &st.text);
+    match st.page {
+        Page::Commands => {
+            st.headings.clear();
+            st.groups = super::results(&st.data, &st.text);
+        }
+        Page::Timeline { by_app } => {
+            // Presentation mode: nothing personal on screen.
+            let mut list = if st.data.private { Vec::new() } else { crate::activity::sections(&st.activity, &st.text, by_app, crate::activity::today()) };
+            if st.text.trim().is_empty() {
+                list.push((t!("Aktivitätsverlauf", "Activity timeline").into(), super::timeline_controls(&st.data, by_app)));
+            }
+            (st.headings, st.groups) = list.into_iter().map(|(h, v)| (h, (Category::Lightbar, v))).unzip();
+        }
+    }
     let found = chosen.and_then(|a| position(&st.groups, &a));
     st.sel = found.unwrap_or(0);
     if found.is_none() {
@@ -297,6 +323,8 @@ unsafe fn quick_data() -> Data {
         workspaces: crate::named::WORKSPACES.all(),
         workflows: crate::workflow::infos(),
         running: crate::workflow::status(),
+        activity: crate::settings::get().activity,
+        activity_paused: crate::settings::get().activity_paused,
         history: if crate::settings::get().command_history { super::history::load() } else { Vec::new() },
         ..Data::default()
     };
@@ -331,6 +359,38 @@ pub unsafe fn open_with(text: &str) {
         refresh(st, false);
     });
     InvalidateRect(hwnd(), null(), 0);
+}
+
+/// Open the activity timeline with a search (bar menu, commands).
+pub unsafe fn open_timeline(text: &str) {
+    if !visible() {
+        open();
+    }
+    show_page(Page::Timeline { by_app: false }, text);
+}
+
+/// Win+Alt+Y: open the timeline, or close it.
+pub unsafe fn toggle_timeline() {
+    if visible() && with(|st| st.page != Page::Commands) == Some(true) {
+        close(true);
+    } else {
+        open_timeline("");
+    }
+}
+
+unsafe fn show_page(page: Page, text: &str) {
+    let entries = if page == Page::Commands { Vec::new() } else { crate::activity::load() };
+    with(|st| {
+        st.page = page;
+        st.activity = entries;
+        st.text = text.to_string();
+        st.select_all = false;
+        st.status = None;
+        refresh(st, false);
+    });
+    KillTimer(hwnd(), TIMER_FILES);
+    InvalidateRect(hwnd(), null(), 0);
+    raise_focus();
 }
 
 /// Open the palette, or close it if it is open.
@@ -379,6 +439,9 @@ unsafe fn open() {
     DwmSetWindowAttribute(h, 33, &round_pref as *const _ as _, 4);
     DwmSetWindowAttribute(h, 34, &BORDER as *const _ as _, 4);
     let mut st = State {
+        page: Page::Commands,
+        activity: Vec::new(),
+        headings: Vec::new(),
         dpi,
         fonts: Fonts::new(dpi),
         icons: Icons::default(),
@@ -471,17 +534,26 @@ unsafe fn run_selected(h: HWND, admin: bool) {
             super::history::remember(id);
         }
     }
+    if let Action::Timeline(text) = &c.action {
+        show_page(Page::Timeline { by_app: false }, text);
+        return;
+    }
     if c.action.stays_open() {
         let status = adjust(&c.action);
         // Read outside the borrow: these calls may dispatch messages.
         let mut data = with(|st| std::mem::take(&mut st.data)).unwrap_or_default();
         read_values(&mut data);
         // These add, name or remove something: start over with the new list.
-        let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::Delete(..) | Action::Rename(..) | Action::AddToWorkspace(_) | Action::CancelWorkflow | Action::ExampleWorkflows);
+        let manages = matches!(c.action, Action::SaveWorkspace { .. } | Action::Delete(..) | Action::Rename(..) | Action::AddToWorkspace(_) | Action::CancelWorkflow | Action::ExampleWorkflows | Action::TimelineByApp(_) | Action::ActivityOn(_) | Action::ActivityPause(_) | Action::ClearActivity);
         if manages {
             data.workspaces = crate::named::WORKSPACES.all();
             data.workflows = crate::workflow::infos();
             data.running = crate::workflow::status();
+            let s = crate::settings::get();
+            (data.activity, data.activity_paused) = (s.activity, s.activity_paused);
+            let timeline = with(|st| st.page != Page::Commands).unwrap_or(false);
+            let entries = if timeline { crate::activity::load() } else { Vec::new() };
+            with(|st| st.activity = entries);
         }
         with(|st| {
             st.data = data;
@@ -507,6 +579,13 @@ unsafe fn run_selected(h: HWND, admin: bool) {
             }
         });
         InvalidateRect(h, null(), 0);
+        return;
+    }
+    // Bring the window to the front while the palette is still there: only the
+    // program in front may choose who is next.
+    if matches!(c.action, Action::Window(..) | Action::Reopen { .. }) {
+        execute(c.action, admin);
+        close(false);
         return;
     }
     // Tools for the active window need that window in front again.
@@ -593,6 +672,25 @@ unsafe fn adjust(a: &Action) -> Option<(String, bool)> {
             Ok(new) => ok(tf!("Heißt jetzt „{}“", "Now called \"{}\"", new)),
             Err(e) => failed(&e),
         },
+        Action::TimelineByApp(by_app) => {
+            with(|st| st.page = Page::Timeline { by_app });
+            None
+        }
+        Action::ActivityOn(on) => {
+            crate::activity::set_enabled(on);
+            ok(if on { t!("Wird ab jetzt aufgezeichnet, nur auf diesem PC", "Recording from now on, on this PC only") } else { t!("Wird nicht mehr aufgezeichnet", "No longer recording") }.into())
+        }
+        Action::ActivityPause(on) => {
+            crate::activity::set_paused(on);
+            ok(if on { t!("Aufzeichnung pausiert", "Recording paused") } else { t!("Aufzeichnung läuft wieder", "Recording again") }.into())
+        }
+        Action::ClearActivity => {
+            if crate::activity::clear() {
+                ok(t!("Aktivitätsverlauf gelöscht", "Activity history cleared").into())
+            } else {
+                failed(t!("Nicht alles ließ sich löschen", "Not everything could be deleted"))
+            }
+        }
         Action::CancelWorkflow => {
             crate::workflow::cancel();
             ok(t!("Hält nach dem laufenden Schritt an", "Stops after the current step").into())
@@ -659,6 +757,8 @@ unsafe fn execute(a: Action, admin: bool) {
         }
         Action::EditShortcuts => crate::shortcuts::edit(),
         Action::Ask(q) => crate::start::ask_ai(q),
+        Action::Reopen { app, title } => crate::activity::reopen(&app, &title),
+        Action::ActivityExclusions => crate::activity::edit_exclusions(),
         // Handled by `adjust` while the palette stays open.
         Action::Complete(_)
         | Action::Volume(_)
@@ -675,6 +775,11 @@ unsafe fn execute(a: Action, admin: bool) {
         | Action::CancelWorkflow
         | Action::ExampleWorkflows
         | Action::AddToWorkspace(_)
+        | Action::Timeline(_)
+        | Action::TimelineByApp(_)
+        | Action::ActivityOn(_)
+        | Action::ActivityPause(_)
+        | Action::ClearActivity
         | Action::ClearHistory => {}
     }
 }
@@ -705,7 +810,7 @@ unsafe fn search_files(h: HWND) {
     with(|st| {
         let query = Query::new(&st.text);
         let text = query.file_text();
-        if !st.data.private && text.chars().count() >= 2 {
+        if st.page == Page::Commands && !st.data.private && text.chars().count() >= 2 {
             st.files_gen = crate::start::search_files(text, h);
         }
     });
@@ -754,6 +859,7 @@ unsafe fn on_key(h: HWND, vk: u16) -> bool {
     if ctrl {
         const A: u16 = b'A' as u16;
         const C: u16 = b'C' as u16;
+        const G: u16 = b'G' as u16;
         const V: u16 = b'V' as u16;
         const X: u16 = b'X' as u16;
         match vk {
@@ -782,6 +888,16 @@ unsafe fn on_key(h: HWND, vk: u16) -> bool {
             }
             VK_BACK => edit(h, |t, all| if all { t.clear() } else { crate::start::delete_word(t) }),
             VK_RETURN => run_selected(h, true),
+            G => {
+                with(|st| {
+                    if let Page::Timeline { by_app } = &mut st.page {
+                        *by_app = !*by_app;
+                    }
+                    refresh(st, false);
+                });
+                InvalidateRect(h, null(), 0);
+                raise_focus();
+            }
             _ => return false,
         }
         return true;
@@ -843,7 +959,8 @@ unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
     let tr = RECT { left: px(d, 56), right: w - px(d, 20), ..field };
     let tw = text_width(dc, &st.text, f.input);
     if st.text.is_empty() {
-        text(dc, t!("App, Datei, Einstellung oder Befehl suchen", "Search apps, files, settings and commands"), &tr, f.input, DIM, LINE);
+        let hint = if st.page == Page::Commands { t!("App, Datei, Einstellung oder Befehl suchen", "Search apps, files, settings and commands") } else { t!("Aktivitätsverlauf durchsuchen", "Search the activity timeline") };
+        text(dc, hint, &tr, f.input, DIM, LINE);
     } else {
         if st.select_all {
             let sel = RECT { left: tr.left - px(d, 1), top: field.top + px(d, 16), right: tr.left + tw.min(tr.right - tr.left) + px(d, 1), bottom: field.bottom - px(d, 16) };
@@ -895,7 +1012,8 @@ unsafe fn draw_rows(st: &State, dc: HDC, area: &RECT) {
         let (g, i, n) = match row {
             Row::Head(g) => {
                 let r = RECT { left: px(d, 20), top, right: area.right - px(d, 20), bottom: top + h };
-                text(dc, st.groups[g].0.label(), &r, f.head, SUBTEXT, LINE);
+                let heading = st.headings.get(g).map_or(st.groups[g].0.label(), String::as_str);
+                text(dc, heading, &r, f.head, SUBTEXT, LINE);
                 continue;
             }
             Row::Item(g, i, n) => (g, i, n),
@@ -979,7 +1097,9 @@ pub fn ui_nodes() -> Vec<UiNode> {
             if !c.detail.is_empty() {
                 name = format!("{name}, {}", c.detail);
             }
-            name = format!("{name}, {}", c.category.label());
+            if st.page == Page::Commands {
+                name = format!("{name}, {}", c.category.label());
+            }
             if st.confirm && n == st.sel {
                 name = tf!("Zum Bestätigen noch einmal Enter: {}", "Press Enter again to confirm: {}", c.title);
             }
@@ -1305,6 +1425,9 @@ mod tests {
         unsafe {
             let (w, h) = (px(dpi, W), px(dpi, H));
             let mut st = State {
+                page: Page::Commands,
+                activity: Vec::new(),
+                headings: Vec::new(),
                 dpi,
                 fonts: Fonts::new(dpi),
                 icons: Icons(HashMap::new()),

@@ -5,7 +5,7 @@ use super::fuzzy;
 use super::{Action, Category, Command, Data, Hit, Kind, Provider, Query, Scope};
 use crate::bar;
 
-pub static ALL: &[&dyn Provider] = &[&Apps, &Windows, &Manage, &Workflows, &Workspaces, &System, &Fixed, &Settings, &Files, &Web, &Ai];
+pub static ALL: &[&dyn Provider] = &[&Apps, &Windows, &Manage, &Workflows, &Workspaces, &Activity, &System, &Fixed, &Settings, &Files, &Web, &Ai];
 
 fn local(de: &'static str, en: &'static str) -> &'static str {
     if crate::i18n::en() {
@@ -268,6 +268,84 @@ impl Provider for Manage {
                 out.push(Hit { score: TOP + score, command: Manage::on(p.verb, p.kind, w) });
             }
         }
+    }
+}
+
+// ------------------------------------------------------------ Activity
+
+/// The timeline itself is a page of the palette (`ui::Page`); these are the
+/// ways to it and its switches.
+struct Activity;
+
+impl Activity {
+    fn command(id: Option<&str>, title: &str, detail: &str, glyph: &'static str, action: Action) -> Command {
+        Command { id: id.map(|i| format!("activity:{i}")), title: title.into(), detail: detail.into(), category: Category::Lightbar, glyph, icon: None, action }
+    }
+
+    fn open(text: &str) -> Command {
+        let title = if text.is_empty() { t!("Aktivitätsverlauf", "Activity timeline").to_string() } else { tf!("„{}“ im Aktivitätsverlauf suchen", "Search the activity timeline for \"{}\"", text) };
+        Activity::command(text.is_empty().then_some("open"), &title, "", "\u{E81C}", Action::Timeline(text.into()))
+    }
+
+    fn clear() -> Command {
+        Activity::command(None, t!("Aktivitätsverlauf löschen", "Clear activity history"), t!("endgültig", "for good"), "\u{E74D}", Action::ClearActivity)
+    }
+
+    fn switch(on: bool) -> Command {
+        if on {
+            Activity::command(None, t!("Aktivitätsverlauf einschalten", "Turn on the activity timeline"), t!("nur auf diesem PC", "on this PC only"), "\u{E81C}", Action::ActivityOn(true))
+        } else {
+            Activity::command(None, t!("Aktivitätsverlauf ausschalten", "Turn off the activity timeline"), "", "\u{E711}", Action::ActivityOn(false))
+        }
+    }
+
+    fn pause(pause: bool) -> Command {
+        if pause {
+            Activity::command(None, t!("Aufzeichnung pausieren", "Pause activity recording"), "", "\u{E769}", Action::ActivityPause(true))
+        } else {
+            Activity::command(None, t!("Aufzeichnung fortsetzen", "Resume activity recording"), t!("pausiert", "paused"), "\u{E768}", Action::ActivityPause(false))
+        }
+    }
+
+    fn exclusions() -> Command {
+        Activity::command(None, t!("Ausnahmen des Aktivitätsverlaufs …", "Activity exclusions…"), t!("im Editor", "in Notepad"), "\u{E70F}", Action::ActivityExclusions)
+    }
+}
+
+/// Switches listed below the timeline.
+pub fn timeline_controls(data: &Data, by_app: bool) -> Vec<Command> {
+    if !data.activity {
+        return vec![Activity::switch(true), Activity::clear()];
+    }
+    let view = if by_app { t!("Nach Zeit ordnen", "Group by time") } else { t!("Nach Apps ordnen", "Group by app") };
+    vec![Activity::command(None, view, t!("Strg+G", "Ctrl+G"), "\u{E8FD}", Action::TimelineByApp(!by_app)), Activity::pause(!data.activity_paused), Activity::exclusions(), Activity::clear(), Activity::switch(false)]
+}
+
+impl Provider for Activity {
+    fn find(&self, data: &Data, query: &Query, out: &mut Vec<Hit>) {
+        if let Some((Scope::Activity, rest)) = &query.scoped {
+            // "activity timeline" is the command, not a search for "timeline".
+            let named = ["activity timeline", "activity exclusions", "history timeline"].iter().any(|n| n.starts_with(query.lower.trim()));
+            if data.activity && !named {
+                out.push(Hit { score: 2000, command: Activity::open(rest) });
+            }
+        }
+        let mut add = |names: &[&str], command: Command| {
+            if let Some(score) = fuzzy::best(names.iter().copied(), &query.lower) {
+                out.push(Hit { score, command });
+            }
+        };
+        add(&["activity timeline", "timeline", "history", "aktivitätsverlauf", "verlauf"], Activity::open(""));
+        add(&["clear activity history", "delete activity history", "aktivitätsverlauf löschen"], Activity::clear());
+        add(&["turn on activity timeline", "turn off activity timeline", "aktivitätsverlauf einschalten", "aktivitätsverlauf ausschalten"], Activity::switch(!data.activity));
+        if data.activity {
+            add(&["pause activity recording", "resume activity recording", "aufzeichnung pausieren", "aufzeichnung fortsetzen"], Activity::pause(!data.activity_paused));
+            add(&["activity exclusions", "ausnahmen aktivitätsverlauf"], Activity::exclusions());
+        }
+    }
+
+    fn resolve(&self, data: &Data, id: &str) -> Option<Command> {
+        (data.activity && id == "activity:open").then(|| Activity::open(""))
     }
 }
 

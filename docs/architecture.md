@@ -67,11 +67,22 @@ Decisions:
 - An unknown line is reported and skipped, or stops the start with `on_error = stop`.
 - A step counts as done when Windows accepted it. Whether an app then finished loading is not known; `place` waits for its window.
 
+## Milestone 4: Activity timeline
+
+`activity.rs` records, stores and groups; the timeline is a second page of the Command Center window, so keys, screen reader, scaling and drawing are shared.
+
+- **Off until the user switches it on.** While off, a foreground event costs one look at the settings.
+- **Recorded**: start, duration, program and title of the window in front, and restored workspaces. Never keystrokes, screenshots, clipboard or addresses.
+- **Events only**: the foreground and title events the bar already gets, plus lock, standby and exit, which end the current entry. No timer, thread or polling.
+- **Local**: one text file per day in `%APPDATA%\Lightbar\activity`, written in batches of 20, on lock, standby and exit, and when the timeline opens. A crash loses at most the last batch. No code sends these files anywhere and the AI assistant does not read them. They are not encrypted; anyone with access to the Windows account can read them.
+- **Left out**: private browser windows (recognised by their title), password managers and sign-in windows always; more in `activity-exclude.txt`.
+- **Going back** to an entry activates its window, another window of the program, or starts the program. The document or page itself is not reopened, because apps do not expose it.
+- Lightbar does not check whether someone is at the PC: the time runs until another window comes to the front, the PC is locked or goes to sleep.
+
 ## Plan for the next milestones
 
 Each is its own commit and leaves the earlier features working.
 
-4. **Activity timeline**: off by default, local, fed by the window events the bar already receives. Pause, clear, excluded apps and title words. No keystrokes, screenshots or clipboard.
 5. **Cross-app actions**: actions for dropped or copied files, links and text, through Windows' own file associations.
 6. **Contextual taskbar**: fixed, visible rules (which buttons for which app). It shows buttons and never starts anything by itself.
 
