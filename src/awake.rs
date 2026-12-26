@@ -18,8 +18,8 @@ use crate::menus::Item;
 pub const TIMER: usize = 40;
 
 /// Menü-IDs 960–969 (frei neben den anderen Bereichen).
-const ID_OFF: usize = 960;
-const ID_FOREVER: usize = 961;
+pub const ID_OFF: usize = 960;
+pub const ID_FOREVER: usize = 961;
 const ID_TIMED: usize = 962; // 962–966: Einträge aus `DURATIONS`
 const ID_SCREEN: usize = 969;
 

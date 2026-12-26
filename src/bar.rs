@@ -135,6 +135,14 @@ pub const WM_BAR_PASTE: u32 = WM_APP + 96;
 pub const WM_BAR_FULLSCREEN: u32 = WM_APP + 110;
 /// Win+E, Win+R, Win+P … im Shell-Modus: wParam = `shellkeys::Key`.
 pub const WM_BAR_SHELLKEY: u32 = WM_APP + 111;
+/// Open or close the Command Center (Win+Alt+Space, `command`).
+pub const WM_BAR_COMMAND: u32 = WM_APP + 112;
+/// A workspace has been restored (`workspace::show_report`).
+pub const WM_BAR_WORKSPACE: u32 = WM_APP + 113;
+/// Shortcut of something the user named; wParam: `shortcuts::target`.
+pub const WM_BAR_TARGET: u32 = WM_APP + 114;
+/// Work a workflow hands to this thread (`workflow::run_calls`).
+pub const WM_BAR_CALL: u32 = WM_APP + 115;
 /// Benachrichtigungscenter öffnen (Win+N im Shell-Test).
 pub const WM_BAR_NOTIFICATIONS: u32 = WM_APP + 57;
 const WM_BAR_USAGE: u32 = WM_APP + 33;
@@ -191,6 +199,8 @@ enum Hit {
     Desktop,
     Usage,
     TaskMgr,
+    /// Schaltfläche passend zur aktiven App (`context.rs`).
+    Context(usize),
 }
 
 #[derive(Clone)]
@@ -640,6 +650,8 @@ struct Layout {
     status: RECT,
     clock: RECT,
     desktop: RECT,
+    /// Kontext-Schaltflächen im freien Platz (setzt `current_layout`).
+    context: Vec<RECT>,
 }
 
 /// Maße der Leiste (logische Pixel) je Größe. "Klein" entspricht der
@@ -921,7 +933,7 @@ fn layout_horizontal(i: &LayoutInput) -> Layout {
     } else {
         empty
     };
-    Layout { usage: usage_r, show_usage: usage, taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop }
+    Layout { usage: usage_r, show_usage: usage, taskmgr, start, search: search_r, search_mode: search, taskview, tasks, tray, chevron, more, kbd: kbd_r, status, clock, desktop, context: Vec::new() }
 }
 
 /// Aufteilung einer senkrechten Leiste (links oder rechts): oben der
@@ -1018,7 +1030,7 @@ fn layout_vertical(i: &LayoutInput) -> Layout {
     let first = chevron.is_some() as i32;
     let tray = (0..shown as i32).map(|n| at(first + n)).collect();
     let taskmgr = if i.primary { row(px(dpi, 8), px(dpi, TASKMGR_W)) } else { empty };
-    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop }
+    Layout { usage, show_usage: usage_h > 0, taskmgr, start, search, search_mode: srch as u32, taskview, tasks, tray, chevron, more, kbd, status, clock, desktop, context: Vec::new() }
 }
 
 /// Schriftfamilie der Leiste: die gewählte, sonst (nicht installiert)
@@ -1049,6 +1061,34 @@ fn clock_spec(s: &crate::settings::Settings, vertical: bool) -> crate::clockfmt:
 
 /// Layout einer Leiste und die Tray-Icons, die darin Platz haben. Tray-Icons,
 /// die nicht mehr passen, zeigt der Überlauf.
+/// Kontext-Schaltflächen zwischen den App-Buttons und dem Infobereich.
+fn context_places(l: &Layout, vertical: bool, dpi: u32) -> Vec<RECT> {
+    let n = crate::context::count();
+    if n == 0 {
+        return Vec::new();
+    }
+    let shown = |r: &&RECT| r.right > r.left && r.bottom > r.top;
+    let end = |r: &RECT| if vertical { r.bottom } else { r.right };
+    let from = l.tasks.iter().chain([&l.start, &l.search, &l.taskview]).chain(l.more.iter()).filter(shown).map(end).max().unwrap_or(0);
+    let to = l.tray.iter().chain([&l.kbd, &l.status, &l.clock]).chain(l.chevron.iter()).filter(shown).map(|r| lead(vertical, r)).min().unwrap_or(0);
+    let across = if vertical { (l.start.left, l.start.right) } else { (l.start.top, l.start.bottom) };
+    crate::context::places(n, from, to, across, vertical, dpi)
+}
+
+/// Aktive App, Arbeitsbereich oder Einstellung geändert: Kontext-Schaltflächen
+/// neu bestimmen und weich einblenden.
+pub fn context_changed() {
+    unsafe {
+        if crate::context::update() {
+            crate::context::forget_press();
+            with(|s| s.anim.context = 0.0);
+            let h = self::hwnd();
+            kick(h);
+            InvalidateRect(h, null(), 0);
+        }
+    }
+}
+
 unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     let (n, battery, kbd) = with(|s| (s.groups.len(), s.status.as_ref().is_some_and(|x| x.battery.is_some()), s.kbd.is_some()))?;
     let dpi = bar_dpi(hwnd);
@@ -1059,7 +1099,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     let settings = crate::settings::get();
     let vertical = crate::display::edge().vertical();
     let size = settings.bar_size.resolve(crate::display::small_buttons());
-    let l = layout(&LayoutInput {
+    let mut l = layout(&LayoutInput {
         width: rc.right,
         vertical,
         length: rc.bottom,
@@ -1085,6 +1125,7 @@ unsafe fn current_layout(hwnd: HWND) -> Option<(Layout, Vec<(usize, HICON)>)> {
     if primary {
         tray::set_shown(l.tray.len());
         tray.truncate(l.tray.len());
+        l.context = context_places(&l, vertical, dpi);
     }
     Some((l, tray))
 }
@@ -1111,6 +1152,9 @@ unsafe fn hit_at(hwnd: HWND, x: i32, y: i32) -> Hit {
     }
     if l.chevron.is_some_and(|r| inside(&r, x, y)) {
         return Hit::Chevron;
+    }
+    if let Some(i) = l.context.iter().position(|r| inside(r, x, y)) {
+        return Hit::Context(i);
     }
     if inside(&l.kbd, x, y) {
         return Hit::Kbd;
@@ -1511,11 +1555,6 @@ fn launch_via(key: &str, exe: Option<&str>, in_catalog: impl FnOnce(&str) -> boo
     }
 }
 
-/// Argumente für Dateien (in Anführungszeichen, durch Leerzeichen getrennt).
-fn quote_args(files: &[String]) -> String {
-    files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ")
-}
-
 /// App starten – `admin` als Administrator ("runas"), `files` zum Öffnen.
 unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
     let verb = if admin { "runas" } else { "open" };
@@ -1532,7 +1571,7 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
             }
         }
         Some(LaunchVia::Exe) => {
-            let args = quote_args(files);
+            let args = crate::send::quote(files);
             match exe.and_then(resolve_launch) {
                 Some(LaunchTarget::Squirrel { update, exe_name, .. }) => {
                     let mut a = format!("--processStart \"{exe_name}\"");
@@ -1557,7 +1596,7 @@ unsafe fn launch_with(g: &Group, admin: bool, files: &[String]) {
 }
 
 /// Dateien mit einer Paket-App öffnen (IApplicationActivationManager).
-unsafe fn activate_for_files(id: &str, files: &[String]) {
+pub(crate) unsafe fn activate_for_files(id: &str, files: &[String]) -> bool {
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::*;
@@ -1572,9 +1611,21 @@ unsafe fn activate_for_files(id: &str, files: &[String]) {
     for p in pidls {
         ILFree(Some(p));
     }
-    if let Err(e) = result {
+    if let Err(e) = &result {
         log(&format!("Dateien nicht mit {id} geöffnet: {e:?}"));
     }
+    result.is_ok()
+}
+
+/// Can files be handed to this app? Programs that would run them are left out,
+/// File Explorer only takes folders.
+unsafe fn takes_files(g: &Group, items: &crate::send::Items) -> bool {
+    let exe = g.exe.clone().or_else(|| g.windows.first().and_then(|&h| exe_of(h))).unwrap_or_default();
+    !items.paths.is_empty()
+        && !g.key.starts_with("hwnd:")
+        && !crate::send::runs_files(&exe)
+        && (!exe.ends_with("\\explorer.exe") || items.folders_only())
+        && launch_via(&g.key, g.exe.as_deref(), |id| in_apps_folder(id)).is_some()
 }
 
 /// Wessen Sprungliste zu einer Gruppe gehört: ausdrückliche AppUserModelID
@@ -1772,7 +1823,28 @@ unsafe fn task_menu(hwnd: HWND, g: Group) {
             items.push(Item::Cmd(3, t!("Alle Fenster schließen", "Close all windows")));
         }
     }
+    // Workflows made for this app (`for = program.exe`).
+    let exe = g.exe.clone().or_else(|| g.windows.first().and_then(|&h| exe_of(h))).unwrap_or_default();
+    let workflows: Vec<String> = crate::workflow::infos(&[]).into_iter().filter(|w| w.is_for(&exe)).map(|w| w.name).take(8).collect();
+    if !workflows.is_empty() {
+        items.push(Item::Sep);
+        items.extend(workflows.iter().enumerate().map(|(i, w)| Item::Cmd(1000 + i, w)));
+    }
+    // The clipboard is read only when this is chosen.
+    if crate::send::copied() && !exe.is_empty() && !crate::send::runs_files(&exe) && !g.key.starts_with("hwnd:") {
+        items.push(Item::Sep);
+        items.push(Item::Cmd(4, t!("Kopierte Dateien hiermit öffnen", "Open copied files with this app")));
+    }
     match menus::popup(hwnd, &items) {
+        4 => {
+            let files = crate::send::Items::new(crate::send::copied_files());
+            if takes_files(&g, &files) {
+                launch_with(&g, false, &files.paths);
+            } else {
+                crate::notice::show(&name, t!("Diese Dateien kann die App nicht annehmen", "The app cannot take these files"));
+            }
+        }
+        id if (1000..1000 + workflows.len()).contains(&id) => crate::workflow::start_or_ask(&workflows[id - 1000]),
         1 => launch(&g),
         2 => match pin {
             Some(p) => toggle_key(&p, None, None),
@@ -1826,6 +1898,20 @@ unsafe fn set_language(l: crate::i18n::LangSetting) {
 const MONITOR_IDS: usize = 50;
 /// Menü-IDs der gespeicherten Arbeitsbereiche (höchstens 20).
 const WORKSPACE_IDS: usize = 200;
+/// They continue in the Command Center, which asks for the name.
+const ID_WORKSPACE_SAVE: usize = 1010;
+const ID_WORKSPACE_RENAME: usize = 1011;
+const ID_WORKSPACE_EDIT: usize = 1012;
+const ID_WORKSPACE_DELETE: usize = 1013;
+/// Menu ids of the workflows (at most 20).
+const WORKFLOW_IDS: usize = 1100;
+const ID_WORKFLOW_NEW: usize = 1020;
+const ID_WORKFLOW_RENAME: usize = 1021;
+const ID_WORKFLOW_EDIT: usize = 1022;
+const ID_WORKFLOW_DELETE: usize = 1023;
+const ID_WORKFLOW_FOLDER: usize = 1024;
+const ID_WORKFLOW_EXAMPLES: usize = 1025;
+const ID_WORKFLOW_STOP: usize = 1026;
 
 /// Untermenü „Snips“ (nur Shell-Modus): wohin Win+Shift+S speichert.
 fn snip_items<'a>(s: &crate::settings::Settings, label: &'a str) -> Vec<Item<'a>> {
@@ -1843,13 +1929,50 @@ fn workspace_items(names: &[String]) -> Vec<Item<'_>> {
         v.push(Item::Sep);
     }
     v.push(Item::Cmd(31, t!("Aktuelle Anordnung speichern", "Save current layout")));
+    v.push(Item::Cmd(ID_WORKSPACE_SAVE, t!("Speichern unter …", "Save as…")));
+    if !names.is_empty() {
+        v.push(Item::Cmd(ID_WORKSPACE_RENAME, t!("Umbenennen …", "Rename…")));
+        v.push(Item::Cmd(ID_WORKSPACE_EDIT, t!("Bearbeiten …", "Edit…")));
+        v.push(Item::Cmd(ID_WORKSPACE_DELETE, t!("Löschen …", "Delete…")));
+    }
     v.push(Item::Cmd(32, t!("Ordner öffnen", "Open folder")));
     v
 }
 
+fn workflow_items<'a>(names: &'a [String], running: Option<&'a str>) -> Vec<Item<'a>> {
+    let mut v = Vec::new();
+    if let Some(status) = running {
+        v.push(Item::Label(status));
+        v.push(Item::Cmd(ID_WORKFLOW_STOP, t!("Anhalten", "Stop")));
+        v.push(Item::Sep);
+    }
+    v.extend(names.iter().enumerate().map(|(i, n)| Item::Cmd(WORKFLOW_IDS + i, n.as_str())));
+    if !names.is_empty() {
+        v.push(Item::Sep);
+    }
+    v.push(Item::Cmd(ID_WORKFLOW_NEW, t!("Neu …", "New…")));
+    if !names.is_empty() {
+        v.push(Item::Cmd(ID_WORKFLOW_RENAME, t!("Umbenennen …", "Rename…")));
+        v.push(Item::Cmd(ID_WORKFLOW_EDIT, t!("Bearbeiten …", "Edit…")));
+        v.push(Item::Cmd(ID_WORKFLOW_DELETE, t!("Löschen …", "Delete…")));
+    }
+    v.push(Item::Cmd(ID_WORKFLOW_EXAMPLES, t!("Beispiele hinzufügen", "Add examples")));
+    v.push(Item::Cmd(ID_WORKFLOW_FOLDER, t!("Ordner öffnen", "Open folder")));
+    v
+}
+
+/// Switch auto-hide of the taskbar (bar menu, Command Center).
+pub unsafe fn set_autohide(on: bool) {
+    crate::shell::choose_autohide(on);
+    sync_autohide();
+}
+
 unsafe fn bar_menu(hwnd: HWND) {
     manual_edits();
-    let workspaces = crate::workspace::list();
+    let workspaces = crate::named::WORKSPACES.list();
+    let workflows = crate::named::WORKFLOWS.list();
+    let running = crate::workflow::status();
+    let keep = crate::activity::keep_labels();
     use crate::i18n::LangSetting;
     use crate::settings::StartLogo;
     let s = crate::settings::get();
@@ -1899,10 +2022,14 @@ unsafe fn bar_menu(hwnd: HWND) {
         Item::Check(33, t!("Akkustand in Prozent", "Battery percentage"), s.battery_percent),
         Item::Check(5, t!("Tray-Icons in Akzentfarbe", "Tray icons in accent color"), s.mono_tray),
         Item::Check(18, t!("Präsentationsmodus", "Presentation mode"), s.presentation),
+        crate::command::menu(&s),
+        crate::activity::menu(&s, &keep),
+        crate::context::menu(&s),
         crate::awake::menu(&awake_end),
         Item::Sub(t!("Fenster", "Windows"), window_items(&s)),
         Item::Cmd(30, t!("Tastenkürzel anpassen …", "Customize shortcuts…")),
         Item::Sub(t!("Arbeitsbereiche", "Workspaces"), workspace_items(&workspaces)),
+        Item::Sub(t!("Workflows", "Workflows"), workflow_items(&workflows, running.as_deref())),
         crate::zones::menu(),
         Item::Sub(t!("Bildschirme", "Displays"), screens),
         Item::Sub(
@@ -1956,10 +2083,7 @@ unsafe fn bar_menu(hwnd: HWND) {
         24 => crate::display::set_task_view(!crate::display::task_view_button()),
         // Wie in Windows (Personalisierung → Taskleiste); mit übernommener
         // Windows-Leiste nur als gemerkter Originalzustand (siehe `autohide_wanted`).
-        29 => {
-            crate::shell::choose_autohide(!autohide_on());
-            sync_autohide();
-        }
+        29 => set_autohide(!autohide_on()),
         15 => crate::settings::update(|s| {
             s.show_usage = !s.show_usage;
             // Beide Dienste abgewählt hieße: Anzeige bleibt trotzdem unsichtbar.
@@ -1983,15 +2107,35 @@ unsafe fn bar_menu(hwnd: HWND) {
         37 => crate::apphost::toggle(),
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}
+        n if crate::command::command(n) => {}
+        n if crate::activity::on_menu(n) => {}
+        n if crate::context::on_menu(n) => {}
         n if (ID_TRANSPARENCY..ID_TRANSPARENCY + TRANSPARENCY_LEVELS.len()).contains(&n) => {
             let p = TRANSPARENCY_LEVELS[n - ID_TRANSPARENCY];
             crate::settings::update(|s| s.bar_transparency = p);
             apply_transparency_all();
         }
         31 => {
-            crate::workspace::save_current();
+            if let Err(e) = crate::workspace::save(None) {
+                crate::notice::show(t!("Arbeitsbereiche", "Workspaces"), &e);
+            }
         }
-        32 => crate::workspace::open_folder(),
+        ID_WORKSPACE_SAVE => crate::command::open_with(t!("arbeitsbereich speichern ", "save workspace ")),
+        ID_WORKSPACE_RENAME => crate::command::open_with(t!("arbeitsbereich umbenennen ", "rename workspace ")),
+        ID_WORKSPACE_EDIT => crate::command::open_with(t!("arbeitsbereich bearbeiten ", "edit workspace ")),
+        ID_WORKSPACE_DELETE => crate::command::open_with(t!("arbeitsbereich löschen ", "delete workspace ")),
+        32 => crate::named::WORKSPACES.open_folder(),
+        ID_WORKFLOW_NEW => crate::command::open_with(t!("neuer workflow ", "new workflow ")),
+        ID_WORKFLOW_RENAME => crate::command::open_with(t!("workflow umbenennen ", "rename workflow ")),
+        ID_WORKFLOW_EDIT => crate::command::open_with(t!("workflow bearbeiten ", "edit workflow ")),
+        ID_WORKFLOW_DELETE => crate::command::open_with(t!("workflow löschen ", "delete workflow ")),
+        ID_WORKFLOW_FOLDER => crate::named::WORKFLOWS.open_folder(),
+        ID_WORKFLOW_EXAMPLES => {
+            crate::workflow::add_examples();
+            crate::command::open_with("workflow");
+        }
+        ID_WORKFLOW_STOP => crate::workflow::cancel(),
+        n if (WORKFLOW_IDS..WORKFLOW_IDS + workflows.len()).contains(&n) => crate::workflow::start_or_ask(&workflows[n - WORKFLOW_IDS]),
         n if crate::zones::command(n) => {}
         n if (WORKSPACE_IDS..WORKSPACE_IDS + workspaces.len()).contains(&n) => crate::workspace::restore(workspaces[n - WORKSPACE_IDS].clone()),
         25 => set_language(LangSetting::Auto),
@@ -2039,6 +2183,7 @@ unsafe fn tip_text(hit: Hit) -> String {
         Hit::Tray(i) => tray::tip(i),
         Hit::Chevron => t!("Ausgeblendete Symbole anzeigen", "Show hidden icons").into(),
         Hit::More => t!("Weitere Apps", "More apps").into(),
+        Hit::Context(i) => crate::context::name(i),
         Hit::Search => t!("Suchen", "Search").into(),
         Hit::TaskView => t!("Aufgabenansicht", "Task view").into(),
         Hit::Kbd => with(|s| s.kbd.as_ref().map(crate::kbd::tooltip)).flatten().unwrap_or_default(),
@@ -2092,6 +2237,7 @@ unsafe fn rect_of(hwnd: HWND, hit: Hit) -> Option<RECT> {
         Hit::Tray(i) => tray.iter().position(|t| t.0 == i).map(|p| l.tray[p]),
         Hit::Chevron => l.chevron,
         Hit::More => l.more,
+        Hit::Context(i) => l.context.get(i).copied(),
         Hit::Search => Some(l.search),
         Hit::TaskView => Some(l.taskview),
         Hit::Kbd => Some(l.kbd),
@@ -2910,6 +3056,10 @@ pub fn ui_elements() -> Vec<UiElement> {
         if let Some(r) = l.more {
             push(Hit::More, "more".into(), t!("Weitere Apps", "More apps").into(), t!("Apps, die in der Leiste keinen Platz haben", "Apps that do not fit on the taskbar"), r);
         }
+        for (i, b) in crate::context::current().into_iter().enumerate() {
+            let Some(&r) = l.context.get(i) else { continue };
+            push(Hit::Context(i), format!("context:{i}"), b.name, t!("Passend zur aktiven App", "For the active app"), r);
+        }
         if let Some(r) = l.chevron {
             push(Hit::Chevron, "overflow".into(), t!("Ausgeblendete Symbole anzeigen", "Show hidden icons").into(), t!("Infobereich", "Notification area"), r);
         }
@@ -3053,6 +3203,8 @@ struct Anim {
     x: HashMap<String, f32>,
     /// Zuletzt gedrückter Button (Feder-Effekt).
     press: Option<(String, Instant)>,
+    /// Einblenden der Kontext-Schaltflächen 0..1.
+    context: f32,
 }
 
 const PRESS_S: f32 = 0.28;
@@ -3064,6 +3216,7 @@ fn hit_id(hit: Hit, groups: &[Group]) -> Option<String> {
         Hit::Tray(i) => format!("t:{i}"),
         Hit::Chevron => "chevron".into(),
         Hit::More => "more".into(),
+        Hit::Context(i) => format!("c:{i}"),
         Hit::Search => "search".into(),
         Hit::TaskView => "taskview".into(),
         Hit::Kbd => "kbd".into(),
@@ -3204,6 +3357,7 @@ unsafe fn step_anim(hwnd: HWND) -> (bool, Vec<usize>) {
             approach(v, target, 0.22, 0.01, &mut moving);
         }
         s.anim.hover.retain(|id, v| *v > 0.0 || Some(id) == hover_id.as_ref());
+        approach(&mut s.anim.context, 1.0, 0.16, 0.01, &mut moving);
 
         let mut live = Vec::with_capacity(s.groups.len());
         for (i, g) in s.groups.iter().enumerate() {
@@ -4903,6 +5057,8 @@ struct PaintGroup {
     icon: HICON,
     /// Aufmerksamkeit (Pulsstärke) oder None.
     attention: Option<f32>,
+    /// Öffnet, was gerade gezogen wird.
+    takes: bool,
     /// Animationswerte: Position, Einblenden, Laufend-Strich.
     x: Option<f32>,
     appear: f32,
@@ -4926,6 +5082,7 @@ unsafe fn paint(hwnd: HWND) {
                     appear: s.anim.appear.get(&id).copied().unwrap_or(0.0),
                     ind: s.anim.ind.get(&id).copied().unwrap_or(0.0),
                     windows: g.windows.clone(),
+                    takes: dragdrop::takes(&g.slot),
                     icon: g.icon,
                     attention: s.attention_of(&g.windows).map(attention_level),
                     id,
@@ -4935,9 +5092,9 @@ unsafe fn paint(hwnd: HWND) {
         let dragged = s.drag.as_ref().filter(|d| d.active).and_then(|d| s.groups.iter().find(|g| g.slot == d.slot).map(|g| (format!("g:{}", g.key), d.pos)));
         // Hover gilt nur auf der Leiste unter der Maus.
         let hover: Vec<(String, f32)> = if s.hover_hwnd == hwnd { s.anim.hover.iter().map(|(k, v)| (k.clone(), *v)).collect() } else { Vec::new() };
-        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.ram, dragged)
+        (s.status.clone(), groups, hover, s.anim.press.clone(), s.start.elapsed().as_secs_f32(), s.taskmgr_icon, s.ram, dragged, s.anim.context)
     });
-    let Some((status, groups, hover, press_anim, t, taskmgr_icon, ram, dragged)) = snapshot else {
+    let Some((status, groups, hover, press_anim, t, taskmgr_icon, ram, dragged, context_in)) = snapshot else {
         let mut ps: PAINTSTRUCT = zeroed();
         BeginPaint(hwnd, &mut ps);
         EndPaint(hwnd, &ps);
@@ -5000,7 +5157,7 @@ unsafe fn paint(hwnd: HWND) {
 
         let fg = GetForegroundWindow();
         let is = px(dpi, m.icon);
-        for (i, PaintGroup { id, windows, icon, attention, x: anim_x, appear: anim_appear, ind: anim_ind }) in groups.iter().enumerate() {
+        for (i, PaintGroup { id, windows, icon, takes, attention, x: anim_x, appear: anim_appear, ind: anim_ind }) in groups.iter().enumerate() {
             let Some(base) = l.tasks.get(i) else { continue };
             // Weich nachrutschende Position (entlang der Leiste).
             let rel = lead(vertical, base) - lead(vertical, &l.start);
@@ -5019,6 +5176,12 @@ unsafe fn paint(hwnd: HWND) {
                 round(dc, &r, mix(ACTIVE, rgb(66, 66, 66), hv(id)), radius);
             } else {
                 hover_bg(dc, &r, hv(id));
+            }
+            // Passende Apps beim Ziehen von Dateien: Rahmen in Akzentfarbe.
+            if *takes {
+                let w = px(dpi, 2);
+                round(dc, &r, accent(), radius);
+                round(dc, &RECT { left: r.left + w, top: r.top + w, right: r.right - w, bottom: r.bottom - w }, mix(BG, HOVER, hv(id).max(if active { 1.0 } else { 0.0 })), radius - w);
             }
             // Einblenden (wächst aus 55 %) und Feder beim Klick.
             let appear = anim::ease_out(*anim_appear);
@@ -5092,6 +5255,20 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(r) = l.more {
             hover_bg(dc, &r, hv("more"));
             text(dc, "\u{E712}", &r, icons, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        // Kontext-Schaltflächen, mit einer feinen Linie abgesetzt.
+        if let Some(first) = l.context.first() {
+            let line = if vertical {
+                RECT { left: first.left + px(dpi, 10), right: first.right - px(dpi, 10), top: first.top - px(dpi, 5), bottom: first.top - px(dpi, 4) }
+            } else {
+                RECT { left: first.left - px(dpi, 5), right: first.left - px(dpi, 4), top: first.top + px(dpi, 10), bottom: first.bottom - px(dpi, 10) }
+            };
+            fill(dc, &line, mix(BG, BORDER, context_in));
+            for (i, (b, r)) in crate::context::current().iter().zip(&l.context).enumerate() {
+                hover_bg(dc, r, hv(&format!("c:{i}")));
+                text(dc, &b.face, r, if b.symbol { icons } else { font }, mix(BG, TEXT, context_in), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
 
         // Infobereich
@@ -5239,6 +5416,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let exe = exe_of(target).unwrap_or_default();
             let exe = exe.rsplit('\\').next().unwrap_or("").to_string();
             PROF_DETAIL.with(|d| *d.borrow_mut().entry(format!("{}:{}:{}", wp & 0x7fff, String::from_utf16_lossy(&cls[..n]), exe)).or_insert(0) += 1);
+        }
+        if wp as u32 == HSHELL_REDRAW && hwnd == self::hwnd() {
+            crate::activity::on_title(target);
         }
         match (wp & 0x7fff) as u32 {
             // Nur Fenster, die auf die Leiste gehören – Hintergrundprozesse erzeugen
@@ -5427,6 +5607,30 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_PASTE => {
             crate::paste::handle(wp, lp);
+            0
+        }
+        WM_BAR_COMMAND => {
+            if wp == 1 {
+                crate::command::toggle_timeline();
+            } else {
+                crate::command::toggle();
+            }
+            0
+        }
+        WM_BAR_WORKSPACE => {
+            crate::workspace::show_report();
+            0
+        }
+        WM_BAR_TARGET => {
+            match crate::shortcuts::target(wp) {
+                Some(t) if t.kind == "workflow" => crate::workflow::start_or_ask(&t.name),
+                Some(t) => crate::workspace::restore(t.name),
+                None => {}
+            }
+            0
+        }
+        WM_BAR_CALL => {
+            crate::workflow::run_calls();
             0
         }
         WM_BAR_FULLSCREEN => {
@@ -5774,6 +5978,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Nach dem Standby kann Windows den Tastaturhook still entfernt haben.
                 if hwnd == self::hwnd() && matches!(wp as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
                     crate::keyhook::reinstall();
+                    crate::activity::on_foreground();
                     // Fensterpositionen nach dem Standby: einmal, wenn die
                     // Bildschirme meist wieder da sind, und später noch einmal.
                     SetTimer(hwnd, TIMER_WAKE_1, 4_000, None);
@@ -5783,6 +5988,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
                 if hwnd == self::hwnd() && wp as u32 == PBT_APMSUSPEND {
                     crate::workspace::on_suspend();
+                    crate::activity::stop();
                 }
                 return 1;
             }
@@ -5793,6 +5999,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_WTSSESSION_CHANGE => {
             if hwnd == self::hwnd() && matches!(wp as u32, WTS_SESSION_UNLOCK | WTS_REMOTE_CONNECT | WTS_CONSOLE_CONNECT) {
                 crate::keyhook::reinstall();
+                crate::activity::on_foreground();
+            } else if hwnd == self::hwnd() && wp as u32 == WTS_SESSION_LOCK {
+                crate::activity::stop();
             }
             0
         }
@@ -5811,6 +6020,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     secondaries_fullscreen();
                     fit_foreground();
                     kick(hwnd);
+                    if hwnd == self::hwnd() {
+                        crate::activity::on_foreground();
+                        context_changed();
+                    }
                 }
                 _ => {
                     SetTimer(hwnd, TIMER_REFRESH, 150, None);
@@ -5905,6 +6118,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if hit != Hit::Chevron {
                 tray::hide_overflow();
             }
+            crate::context::pressed(if let Hit::Context(i) = hit { Some(i) } else { None });
             if let (WM_LBUTTONDOWN, Hit::Task(i)) = (msg, hit) {
                 // Möglicher Beginn eines Ziehens; zum Ziehen wird es erst ab ein paar Pixeln.
                 let pos = along(crate::display::edge().vertical(), x, y);
@@ -5963,6 +6177,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     }
                 }
                 Hit::More => more_menu(hwnd),
+                Hit::Context(i) => crate::context::run(i),
                 Hit::Search => crate::start::toggle(true),
                 // Win+Tab, wie die Aufgabenansicht-Taste von Windows.
                 Hit::TaskView if crate::shellmode::active() => crate::taskview::toggle(),
@@ -6063,6 +6278,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 Hit::Tray(i) => tray_click(hwnd, i, Click::Right),
                 Hit::Chevron => bar_menu(hwnd),
                 Hit::More => more_menu(hwnd),
+                Hit::Context(_) => {
+                    let id = menus::popup(hwnd, &crate::context::items(&crate::settings::get()));
+                    crate::context::on_menu(id);
+                }
                 Hit::Status if on_volume_glyph(hwnd, x) => audio_menu(hwnd),
                 Hit::Status => status_menu(hwnd),
                 Hit::Kbd => kbd_menu(hwnd),
@@ -6120,6 +6339,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_ENDSESSION if hwnd == self::hwnd() && wp != 0 => {
             crate::util::log("Sitzung endet – Windows-Taskleiste wiederhergestellt");
+            crate::activity::stop();
             crate::shell::restore();
             0
         }
@@ -6147,6 +6367,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DESTROY => {
             crate::util::log("Beendet");
+            crate::activity::stop();
             dragdrop::revoke(hwnd);
             // Zweitleisten zuerst schließen (Liste vorher leeren: ihr WM_DESTROY räumt sonst mit).
             let others = secondaries();
@@ -6368,7 +6589,6 @@ mod tests {
         assert_eq!(launch_via("aumid:Custom", Some(r"c:\custom.exe"), |_| false), Some(LaunchVia::Exe));
         assert_eq!(launch_via(r"exe:c:\x.exe", Some(r"c:\x.exe"), |_| true), Some(LaunchVia::Exe));
         assert_eq!(launch_via("hwnd:1", None, |_| true), None);
-        assert_eq!(quote_args(&[r"C:\a b.txt".into(), r"C:\c.txt".into()]), r#""C:\a b.txt" "C:\c.txt""#);
     }
 
     #[test]
@@ -7032,30 +7252,8 @@ mod render {
                 }
                 y += bh + px(dpi, 6);
             }
-            // 24-bit-BMP schreiben (wie in start.rs).
-            let row = ((w * 3 + 3) & !3) as usize;
-            let mut bi: BITMAPINFO = zeroed();
-            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = w;
-            bi.bmiHeader.biHeight = h;
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 24;
-            let mut pixels = vec![0u8; row * h as usize];
             SelectObject(dc, old);
-            GetDIBits(dc, bmp, 0, h as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-            let mut out = Vec::new();
-            out.extend_from_slice(b"BM");
-            out.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
-            out.extend_from_slice(&[0; 4]);
-            out.extend_from_slice(&54u32.to_le_bytes());
-            out.extend_from_slice(&40u32.to_le_bytes());
-            out.extend_from_slice(&w.to_le_bytes());
-            out.extend_from_slice(&h.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&24u16.to_le_bytes());
-            out.extend_from_slice(&[0; 24]);
-            out.extend_from_slice(&pixels);
-            std::fs::write(path, out).unwrap();
+            save_bmp(dc, bmp, w, h, &path);
             DeleteObject(bmp);
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);

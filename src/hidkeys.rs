@@ -261,6 +261,14 @@ unsafe fn brightness(bar: HWND, usage: u16, delta: i32) {
     }
 }
 
+/// Set the built-in display to `percent` (Command Center). The error is a
+/// Windows error code, e.g. when there is no such display.
+pub unsafe fn set_brightness(percent: u8) -> Result<(), u32> {
+    // A key press right after continues from here.
+    LAST.set(Some((percent.min(100) as i32, Instant::now())));
+    Lcd::open()?.set(percent as i32)
+}
+
 /// Aktuelle Helligkeit kurz anzeigen, ohne sie zu ändern.
 unsafe fn show_level() {
     if let Ok(v) = Lcd::open().and_then(|lcd| lcd.get()) {

@@ -7,6 +7,7 @@
 
 #[macro_use]
 mod i18n;
+mod activity;
 mod ai;
 mod ai_tools;
 mod anim;
@@ -19,6 +20,8 @@ mod battery;
 mod bar;
 mod calendar;
 mod clockfmt;
+mod command;
+mod context;
 mod crop;
 mod chat;
 mod destlist;
@@ -29,12 +32,15 @@ mod jumplist;
 mod kbd;
 mod keyhook;
 mod menus;
+mod named;
+mod notice;
 mod preview;
 mod package;
 mod paste;
 mod qsys;
 mod quick;
 mod sysicons;
+mod send;
 mod settings;
 mod shell;
 mod shellkeys;
@@ -60,6 +66,7 @@ mod wifi;
 mod welcome;
 mod winops;
 mod winstyle;
+mod workflow;
 mod workspace;
 mod zones;
 

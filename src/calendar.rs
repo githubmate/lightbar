@@ -80,7 +80,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 // ------------------------------------------------------------- Datum
 
 /// Tage seit 1970-01-01 (proleptisch gregorianisch).
-fn days_from_civil(y: i32, m: i32, d: i32) -> i64 {
+pub(crate) fn days_from_civil(y: i32, m: i32, d: i32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y } as i64;
     let era = y.div_euclid(400);
     let yoe = y - era * 400;
@@ -130,7 +130,7 @@ fn row_week(days: i64) -> i32 {
 }
 
 /// Umkehrung von `days_from_civil`.
-fn civil_from_days(z: i64) -> (i32, i32, i32) {
+pub(crate) fn civil_from_days(z: i64) -> (i32, i32, i32) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;

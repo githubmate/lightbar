@@ -6,6 +6,11 @@
 //! Nur Kombinationen mit Win: Lightbars Tastaturhook sieht nur diese. Win+1…0
 //! (Apps der Leiste) sind fest wie bei Windows.
 //!
+//! A workspace or workflow can have a shortcut of its own:
+//! `workspace Coding = Win+Alt+F1`.
+//! These lines have no default and go after the built-in actions, which win if
+//! both use the same keys.
+//!
 //! Eine ältere Datei (von vor neueren Funktionen) bekommt beim Öffnen über das
 //! Leistenmenü die fehlenden Aktionen mit ihrer Vorgabe angehängt, damit dort
 //! immer alle Kürzel stehen. Das Verhalten ändert sich dadurch nicht: fehlende
@@ -54,6 +59,10 @@ pub enum Named {
     Cast,
     Settings,
     Screenshot,
+    CommandCenter,
+    Timeline,
+    /// Line with a target the user named (`target`), by its position.
+    Custom(usize),
 }
 
 /// Name in der Datei, Aktion, Vorgabe, Beschreibung (nur in der Datei).
@@ -90,13 +99,32 @@ const TABLE: &[(&str, Named, &str, &str)] = &[
     ("cast", Named::Cast, "Win+K", "Connect to a wireless display (shell mode)"),
     ("settings", Named::Settings, "Win+I", "Settings (shell mode)"),
     ("screenshot", Named::Screenshot, "Win+PrintScreen", "Save the whole screen to Pictures\\Screenshots (shell mode)"),
+    ("command_center", Named::CommandCenter, "Win+Alt+Space", "Command Center: search and run apps, windows, settings, workspaces and commands"),
+    ("timeline", Named::Timeline, "Win+Alt+Y", "Activity timeline (while it is switched on)"),
 ];
+
+/// Something the user named: kind ("workspace") and name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub kind: &'static str,
+    pub name: String,
+}
+
+const KINDS: &[&str] = &["workspace", "workflow"];
+
+/// "workspace Coding" → target. `None` if the first word is not a kind.
+fn parse_target(s: &str) -> Option<Target> {
+    let (kind, name) = s.trim().split_once(char::is_whitespace)?;
+    let kind = KINDS.iter().find(|k| k.eq_ignore_ascii_case(kind))?;
+    Some(Target { kind, name: name.trim().to_string() })
+}
 
 /// (Taste, Zusatztasten) → Aktion.
 type Bindings = Vec<(u16, u8, Named)>;
 
 struct Loaded {
     bindings: Bindings,
+    targets: Vec<Target>,
     stamp: Option<SystemTime>,
 }
 
@@ -168,8 +196,9 @@ fn defaults() -> Bindings {
 
 /// Datei lesen (rein, testbar): Vorgaben, überschrieben von den Zeilen der
 /// Datei. Fehler kommen als Text zurück (nur Zeilennummer und Grund).
-fn parse_file(text: &str) -> (Bindings, Vec<String>) {
+fn parse_file(text: &str) -> (Bindings, Vec<Target>, Vec<String>) {
     let mut chosen: Vec<(Named, Option<(u16, u8)>)> = TABLE.iter().map(|&(_, a, d, _)| (a, parse_combo(d).ok().flatten())).collect();
+    let mut targets: Vec<Target> = Vec::new();
     let mut errors = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -180,6 +209,16 @@ fn parse_file(text: &str) -> (Bindings, Vec<String>) {
             errors.push(format!("Zeile {}: „=“ fehlt", i + 1));
             continue;
         };
+        if let Some(t) = parse_target(name) {
+            match parse_combo(value) {
+                Ok(c) => {
+                    chosen.push((Named::Custom(targets.len()), c));
+                    targets.push(t);
+                }
+                Err(e) => errors.push(format!("Zeile {}: {e}", i + 1)),
+            }
+            continue;
+        }
         let Some(&(_, a, _, _)) = TABLE.iter().find(|(n, ..)| n.eq_ignore_ascii_case(name.trim())) else {
             errors.push(format!("Zeile {}: unbekannte Aktion", i + 1));
             continue;
@@ -202,10 +241,13 @@ fn parse_file(text: &str) -> (Bindings, Vec<String>) {
         }
         out.push((vk, m, a));
     }
-    (out, errors)
+    (out, targets, errors)
 }
 
 fn name_of(a: Named) -> &'static str {
+    if let Named::Custom(_) = a {
+        return "Eigenes Kürzel";
+    }
     TABLE.iter().find(|t| t.1 == a).map(|t| t.0).unwrap_or("?")
 }
 
@@ -224,7 +266,7 @@ pub fn refresh() {
         return;
     }
     let text = path().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-    let (bindings, errors) = parse_file(&text);
+    let (bindings, targets, errors) = parse_file(&text);
     if now.is_some() {
         crate::util::log(&format!("Tastenkürzel gelesen: {} belegt, {} Fehler", bindings.len(), errors.len()));
         for e in errors.iter().take(10) {
@@ -232,7 +274,7 @@ pub fn refresh() {
         }
     }
     if let Ok(mut l) = LOADED.write() {
-        *l = Some(Loaded { bindings, stamp: now });
+        *l = Some(Loaded { bindings, targets, stamp: now });
     }
 }
 
@@ -246,6 +288,37 @@ pub fn lookup(vk: u16, (shift, ctrl, alt): (bool, bool, bool)) -> Option<Named> 
     }
 }
 
+/// Target of `Named::Custom`.
+pub fn target(i: usize) -> Option<Target> {
+    LOADED.read().ok()?.as_ref()?.targets.get(i).cloned()
+}
+
+/// The user renamed something: keep its shortcut.
+pub fn rename_target(kind: &str, old: &str, new: &str) {
+    let Some(p) = path() else { return };
+    let Ok(text) = std::fs::read_to_string(&p) else { return };
+    let Some(changed) = renamed(&text, kind, old, new) else { return };
+    if let Err(e) = crate::util::write_atomic(&p, changed.as_bytes()) {
+        crate::util::log(&format!("Tastenkürzel-Datei nicht angepasst: {e}"));
+    }
+}
+
+/// `text` with the target renamed; `None` if it has no line for it (pure).
+fn renamed(text: &str, kind: &str, old: &str, new: &str) -> Option<String> {
+    let mut found = false;
+    let out: String = text
+        .split_inclusive('\n')
+        .map(|l| match l.split_once('=') {
+            Some((name, value)) if parse_target(name).is_some_and(|t| t.kind == kind && t.name.to_lowercase() == old.to_lowercase()) => {
+                found = true;
+                format!("{kind} {new} ={value}")
+            }
+            _ => l.to_string(),
+        })
+        .collect();
+    found.then_some(out)
+}
+
 fn template() -> String {
     let mut s = String::from(
         "# Lightbar shortcuts. One line per action: name = Win+[Ctrl+][Shift+][Alt+]Key\n\
@@ -254,7 +327,10 @@ fn template() -> String {
          # PrintScreen.\n\
          # \"none\" switches a shortcut off (Windows then handles the keys).\n\
          # Win+1...0 (taskbar apps) are fixed. Changes apply the next time you press Win.\n\
-         # Errors are written to lightbar.log.\n\n",
+         # Errors are written to lightbar.log.\n\
+         # A workspace or workflow can have its own shortcut:\n\
+         # workspace Coding = Win+Alt+F1\n\
+         # workflow Focus Mode = Win+Alt+F2\n\n",
     );
     for (name, _, default, what) in TABLE {
         s.push_str(&format!("# {what}\n{name} = {default}\n"));
@@ -339,7 +415,7 @@ mod tests {
 
     #[test]
     fn file_overrides_defaults_and_reports_errors() {
-        let (b, errors) = parse_file("# comment\ntask_view = Win+Q\nsnip = none\nnonsense\nfoo = Win+Z\n");
+        let (b, _, errors) = parse_file("# comment\ntask_view = Win+Q\nsnip = none\nnonsense\nfoo = Win+Z\n");
         assert!(b.contains(&(b'Q' as u16, 0, Named::TaskView)));
         assert!(!b.iter().any(|x| x.2 == Named::Snip));
         assert!(b.contains(&(b'S' as u16, 0, Named::Search)));
@@ -348,9 +424,23 @@ mod tests {
 
     #[test]
     fn duplicate_keeps_first() {
-        let (b, errors) = parse_file("winx = Win+S\n");
+        let (b, _, errors) = parse_file("winx = Win+S\n");
         assert_eq!(b.iter().filter(|x| x.0 == b'S' as u16 && x.1 == 0).count(), 1);
         assert_eq!(errors.len(), 1);
+    }
+
+    #[test]
+    fn workspaces_have_shortcuts() {
+        let text = "workspace My Work = Win+Alt+F1\r\nWorkspace B = Win+S\nworkspace C = Alt+F2\nworkspace = Win+F3\n";
+        let (b, targets, errors) = parse_file(text);
+        assert!(b.contains(&(VK_F1, ALT, Named::Custom(0))));
+        assert_eq!(targets[0], Target { kind: "workspace", name: "My Work".into() });
+        // Win+S stays the search; the other two lines are wrong.
+        assert!(b.contains(&(b'S' as u16, 0, Named::Search)));
+        assert_eq!(errors.len(), 3, "{errors:?}");
+        let new = renamed(text, "workspace", "my work", "Play").unwrap();
+        assert!(new.starts_with("workspace Play = Win+Alt+F1\r\nWorkspace B = Win+S\n"), "{new}");
+        assert_eq!(renamed(text, "workspace", "other", "x"), None);
     }
 
     #[test]
@@ -385,8 +475,8 @@ mod tests {
         let merged = format!("{old}{add}");
         assert_eq!(missing_block(&merged), None);
         // Gleiche Belegung wie vorher: fehlende Zeilen galten schon mit ihrer Vorgabe.
-        let (before, _) = parse_file(old);
-        let (after, errors) = parse_file(&merged);
+        let (before, ..) = parse_file(old);
+        let (after, _, errors) = parse_file(&merged);
         assert_eq!(before, after);
         assert!(errors.is_empty(), "{errors:?}");
     }

@@ -25,7 +25,9 @@ use crate::menus::{self, Item};
 use crate::util::*;
 
 pub const WM_TOGGLE: u32 = WM_APP + 10;
-const WM_FILES: u32 = WM_APP + 12;
+/// Index results are ready (wParam = number of the search); also sent to the
+/// Command Center, which uses the same search thread.
+pub const WM_FILES: u32 = WM_APP + 12;
 /// Neues Stück einer KI-Antwort.
 const WM_AI: u32 = WM_APP + 13;
 const TIMER_FILES: usize = 4;
@@ -1404,14 +1406,68 @@ unsafe fn open(t: Target) {
     match t {
         Target::App(_) => {
             if let Some(id) = app_id {
-                with(|st| count_launch(st, &id));
-                apps::launch(&id);
+                launch_app(&id);
             }
         }
         Target::Path(p) => shell_open(&p, "", SW_SHOWNORMAL),
         Target::Uri(u) => shell_open(&u, "", SW_SHOWNORMAL),
         Target::Ask(_) => {}
     }
+}
+
+/// Start an app and count it for the ranking (Start menu, Command Center).
+pub fn launch_app(id: &str) {
+    with(|st| count_launch(st, id));
+    apps::launch(id);
+}
+
+// ---------------------------------------- Für die Befehlszentrale
+
+/// The app catalog is in memory (reading it takes a moment).
+pub fn catalog_loaded() -> bool {
+    with(|st| st.catalog).unwrap_or(false)
+}
+
+/// All apps of the catalog, read now if necessary.
+pub unsafe fn app_snapshot() -> Vec<crate::command::AppInfo> {
+    with(|st| {
+        ensure_catalog(st);
+        ensure_keys(st);
+        st.apps
+            .iter()
+            .zip(&st.app_keys)
+            .map(|(a, (exe, key))| crate::command::AppInfo { id: a.id.clone(), name: a.name.clone(), lower: a.lower.clone(), exe: exe.clone(), key: key.clone(), launches: st.launches.get(&a.id).copied().unwrap_or(0) })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Release the catalog after a while unless the Start menu is open.
+pub unsafe fn release_later() {
+    let h = hwnd();
+    if !h.is_null() && IsWindowVisible(h) == 0 {
+        SetTimer(h, TIMER_RELEASE, CATALOG_IDLE_MS, None);
+    }
+}
+
+/// Recently used documents (title, path); empty in presentation mode.
+pub fn recent_documents() -> Vec<(String, String)> {
+    load_recent()
+        .into_iter()
+        .filter_map(|e| match e.target {
+            Target::Path(p) => Some((e.title, p)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Open the Start menu with a new chat and this question.
+pub unsafe fn ask_ai(question: String) {
+    if IsWindowVisible(hwnd()) == 0 {
+        show();
+    }
+    crate::ai::cancel();
+    ask(question);
 }
 
 /// Frage stellen – neu oder als Folgefrage im laufenden Chat; die Antwort
@@ -1776,16 +1832,39 @@ unsafe fn start_file_search(hwnd: HWND) {
     if crate::settings::get().presentation {
         return; // Dateinamen und Pfade sind privat.
     }
-    let Some((query, gen)) = with(|st| {
-        st.files_gen += 1;
-        (st.query.trim().to_string(), st.files_gen)
+    let Some(query) = with(|st| {
+        // Eine noch laufende ältere Antwort gilt nicht mehr.
+        st.files_gen = 0;
+        st.query.trim().to_string()
     }) else {
         return;
     };
     if query.chars().count() < 2 {
         return; // Ein Zeichen findet zu viel, um nützlich zu sein.
     }
-    file_worker().submit((gen, query, hwnd as isize));
+    let gen = search_files(&query, hwnd);
+    with(|st| st.files_gen = gen);
+}
+
+/// Ask the search index in the background. `target` gets `WM_FILES` with the
+/// returned number and collects the results with `take_files`. Numbers are
+/// shared by all callers, so an answer never reaches the wrong window.
+pub fn search_files(query: &str, target: HWND) -> u64 {
+    static GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    file_worker().submit((gen, query.to_string(), target as isize));
+    gen
+}
+
+/// Results of search `gen`: (text searched for, names and paths). A newer
+/// result stays for its own message.
+pub fn take_files(gen: u64) -> Option<(String, Vec<(String, String)>)> {
+    let mut r = FILE_RESULTS.lock().ok()?;
+    if r.as_ref().is_some_and(|(g, _, _)| *g == gen) {
+        r.take().map(|(_, q, f)| (q, f))
+    } else {
+        None
+    }
 }
 
 /// Ein Arbeits-Thread für die Dateisuche: Es gilt immer nur die neueste
@@ -1839,11 +1918,9 @@ fn file_worker() -> &'static FileWorker {
 
 /// Index-Treffer übernehmen, wenn sie noch zur aktuellen Eingabe gehören.
 unsafe fn apply_file_results(hwnd: HWND, gen: u64) {
-    // Nur das Ergebnis zu dieser Nachricht abholen – ein neueres bleibt für
-    // seine eigene Nachricht liegen.
-    let Some((rgen, query, found)) = FILE_RESULTS.lock().ok().and_then(|mut r| if r.as_ref().is_some_and(|(g, _, _)| *g == gen) { r.take() } else { None }) else { return };
+    let Some((query, found)) = take_files(gen) else { return };
     let applied = with(|st| {
-        if rgen != gen || gen != st.files_gen || query != st.query.trim() {
+        if gen != st.files_gen || query != st.query.trim() {
             return false;
         }
         st.files = found
@@ -1897,7 +1974,7 @@ thread_local! {
 /// Eine UTF-16-Einheit aus WM_CHAR zum Zeichen machen. Ein hohes Surrogat
 /// wird gemerkt und mit dem folgenden niedrigen verbunden; einzelne
 /// Hälften fallen weg.
-fn utf16_char(pending: &mut Option<u16>, unit: u16) -> Option<char> {
+pub fn utf16_char(pending: &mut Option<u16>, unit: u16) -> Option<char> {
     if (0xD800..0xDC00).contains(&unit) {
         *pending = Some(unit);
         return None;
@@ -1910,6 +1987,14 @@ fn utf16_char(pending: &mut Option<u16>, unit: u16) -> Option<char> {
 
 /// Höchstlänge beim Einfügen ins Such- bzw. Chatfeld (Zeichen).
 const MAX_PASTE: usize = 4000;
+
+/// Letztes Wort löschen (Strg+Rücktaste).
+pub fn delete_word(q: &mut String) {
+    let trimmed = q.trim_end().len();
+    // Hinter dem Leerzeichen schneiden – es kann mehr als ein Byte lang sein.
+    let cut = q[..trimmed].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
+    q.truncate(cut);
+}
 
 /// Strg-Kürzel im Suchfeld wie in einem normalen Textfeld.
 unsafe fn on_ctrl_key(hwnd: HWND, vk: u16) -> bool {
@@ -1961,10 +2046,7 @@ unsafe fn on_ctrl_key(hwnd: HWND, vk: u16) -> bool {
                 q.clear();
                 return;
             }
-            let trimmed = q.trim_end().len();
-            // Hinter dem Leerzeichen schneiden – es kann mehr als ein Byte lang sein.
-            let cut = q[..trimmed].char_indices().rev().find(|(_, c)| c.is_whitespace()).map_or(0, |(i, c)| i + c.len_utf8());
-            q.truncate(cut);
+            delete_word(q);
         }),
         // Strg+Pos1/Ende im Chat: an den Anfang bzw. ans Ende.
         VK_HOME | VK_END if with(|st| chat_input(st)).unwrap_or(false) => {
@@ -2501,7 +2583,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TIMER if wp == TIMER_RELEASE => {
             KillTimer(hwnd, TIMER_RELEASE);
-            if IsWindowVisible(hwnd) == 0 {
+            // Solange die Befehlszentrale offen ist, bleibt er; sie stellt den Timer neu.
+            if IsWindowVisible(hwnd) == 0 && !crate::command::visible() {
                 with(|st| release_catalog(st));
                 // Nicht mehr genutzte COM-DLLs der Shell entladen lassen.
                 windows::Win32::System::Com::CoFreeUnusedLibrariesEx(0, 0);
@@ -3087,30 +3170,8 @@ mod render {
                 st.scroll = s.parse().unwrap_or(0);
                 draw(&mut st, dc, w, h);
             }
-            // 24-bit-BMP schreiben.
-            let row = ((w * 3 + 3) & !3) as usize;
-            let mut bi: BITMAPINFO = std::mem::zeroed();
-            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            bi.bmiHeader.biWidth = w;
-            bi.bmiHeader.biHeight = h;
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 24;
-            let mut pixels = vec![0u8; row * h as usize];
             SelectObject(dc, old);
-            GetDIBits(dc, bmp, 0, h as u32, pixels.as_mut_ptr() as _, &mut bi, DIB_RGB_COLORS);
-            let mut out = Vec::new();
-            out.extend_from_slice(b"BM");
-            out.extend_from_slice(&((54 + pixels.len()) as u32).to_le_bytes());
-            out.extend_from_slice(&[0; 4]);
-            out.extend_from_slice(&54u32.to_le_bytes());
-            out.extend_from_slice(&40u32.to_le_bytes());
-            out.extend_from_slice(&w.to_le_bytes());
-            out.extend_from_slice(&h.to_le_bytes());
-            out.extend_from_slice(&1u16.to_le_bytes());
-            out.extend_from_slice(&24u16.to_le_bytes());
-            out.extend_from_slice(&[0; 24]);
-            out.extend_from_slice(&pixels);
-            std::fs::write(path, out).unwrap();
+            save_bmp(dc, bmp, w, h, &path);
             DeleteObject(bmp);
             DeleteDC(dc);
             ReleaseDC(null_mut(), screen);

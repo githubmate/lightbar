@@ -227,36 +227,72 @@ impl IInvokeProvider_Impl for Item_Impl {
 // zuletzt gezeichneten Frame; ein Element ist über seinen Fokus-Code
 // (`start::Focus::code`) bestimmt, nicht über seine Position – so bleibt es
 // dasselbe, auch wenn sich die Liste beim Scrollen verschiebt.
+//
+// The Command Center has the same structure; `Surface` names the functions of
+// the window behind a provider.
+
+pub struct Surface {
+    /// Name of the window (German, English).
+    name: (&'static str, &'static str),
+    id: &'static str,
+    nodes: fn() -> Vec<crate::start::UiNode>,
+    focus: fn() -> Option<usize>,
+    set_focus: fn(usize),
+    invoke: fn(usize),
+    query: fn() -> String,
+    set_query: fn(&str),
+}
+
+static START: Surface = {
+    use crate::start::*;
+    Surface { name: ("Start", "Start"), id: "LightbarStart", nodes: ui_nodes, focus: ui_focus, set_focus: ui_set_focus, invoke: ui_invoke, query: ui_query, set_query: ui_set_query }
+};
+
+pub static COMMAND: Surface = {
+    use crate::command::*;
+    Surface { name: ("Befehlszentrale", "Command Center"), id: "LightbarCommand", nodes: ui_nodes, focus: ui_focus, set_focus: ui_set_focus, invoke: ui_invoke, query: ui_query, set_query: ui_set_query }
+};
 
 /// Provider des Startmenüs für WM_GETOBJECT.
 pub fn start_root(hwnd: isize) -> IRawElementProviderSimple {
-    StartRoot { hwnd }.into()
+    surface_root(&START, hwnd)
+}
+
+/// Provider of a window with this structure for WM_GETOBJECT.
+pub fn surface_root(src: &'static Surface, hwnd: isize) -> IRawElementProviderSimple {
+    StartRoot { src, hwnd }.into()
 }
 
 /// Fokuswechsel im Startmenü melden – nur, wenn ein Screenreader zuhört.
 pub fn start_focus_changed(hwnd: isize, code: usize) {
+    focus_changed(&START, hwnd, code);
+}
+
+/// Report a focus change, only if a screen reader is listening.
+pub fn focus_changed(src: &'static Surface, hwnd: isize, code: usize) {
     unsafe {
         if UiaClientsAreListening().as_bool() {
-            let el: IRawElementProviderSimple = StartItem { hwnd, code }.into();
+            let el: IRawElementProviderSimple = StartItem { src, hwnd, code }.into();
             let _ = UiaRaiseAutomationEvent(&el, UIA_AutomationFocusChangedEventId);
         }
     }
 }
 
-fn start_fragment(hwnd: isize, code: usize) -> IRawElementProviderFragment {
-    StartItem { hwnd, code }.into()
+fn start_fragment(src: &'static Surface, hwnd: isize, code: usize) -> IRawElementProviderFragment {
+    StartItem { src, hwnd, code }.into()
 }
 
 /// Element an Position `i` der aktuellen Elementliste.
-fn start_at(hwnd: isize, nodes: &[crate::start::UiNode], i: usize) -> Result<IRawElementProviderFragment> {
+fn start_at(src: &'static Surface, hwnd: isize, nodes: &[crate::start::UiNode], i: usize) -> Result<IRawElementProviderFragment> {
     match nodes.get(i) {
-        Some(n) => Ok(start_fragment(hwnd, n.code)),
+        Some(n) => Ok(start_fragment(src, hwnd, n.code)),
         None => none(),
     }
 }
 
 #[implement(IRawElementProviderSimple, IRawElementProviderFragment, IRawElementProviderFragmentRoot)]
 struct StartRoot {
+    src: &'static Surface,
     hwnd: isize,
 }
 
@@ -269,9 +305,9 @@ impl IRawElementProviderSimple_Impl for StartRoot_Impl {
     }
     fn GetPropertyValue(&self, id: UIA_PROPERTY_ID) -> Result<VARIANT> {
         Ok(match id {
-            UIA_NamePropertyId => VARIANT::from("Start"),
+            UIA_NamePropertyId => VARIANT::from(if crate::i18n::en() { self.src.name.1 } else { self.src.name.0 }),
             UIA_ControlTypePropertyId => VARIANT::from(UIA_PaneControlTypeId.0),
-            UIA_AutomationIdPropertyId => VARIANT::from("LightbarStart"),
+            UIA_AutomationIdPropertyId => VARIANT::from(self.src.id),
             _ => VARIANT::default(),
         })
     }
@@ -282,10 +318,10 @@ impl IRawElementProviderSimple_Impl for StartRoot_Impl {
 
 impl IRawElementProviderFragment_Impl for StartRoot_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
-        let nodes = crate::start::ui_nodes();
+        let nodes = (self.src.nodes)();
         match direction {
-            NavigateDirection_FirstChild => start_at(self.hwnd, &nodes, 0),
-            NavigateDirection_LastChild if !nodes.is_empty() => start_at(self.hwnd, &nodes, nodes.len() - 1),
+            NavigateDirection_FirstChild => start_at(self.src, self.hwnd, &nodes, 0),
+            NavigateDirection_LastChild if !nodes.is_empty() => start_at(self.src, self.hwnd, &nodes, nodes.len() - 1),
             _ => none(),
         }
     }
@@ -302,23 +338,23 @@ impl IRawElementProviderFragment_Impl for StartRoot_Impl {
         Ok(())
     }
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
-        Ok(StartRoot { hwnd: self.hwnd }.into())
+        Ok(StartRoot { src: self.src, hwnd: self.hwnd }.into())
     }
 }
 
 impl IRawElementProviderFragmentRoot_Impl for StartRoot_Impl {
     fn ElementProviderFromPoint(&self, x: f64, y: f64) -> Result<IRawElementProviderFragment> {
         let (x, y) = (x as i32, y as i32);
-        let nodes = crate::start::ui_nodes();
+        let nodes = (self.src.nodes)();
         // Von hinten: später Gezeichnetes liegt oben.
         match nodes.iter().rev().find(|n| x >= n.rect.left && x < n.rect.right && y >= n.rect.top && y < n.rect.bottom) {
-            Some(n) => Ok(start_fragment(self.hwnd, n.code)),
+            Some(n) => Ok(start_fragment(self.src, self.hwnd, n.code)),
             None => none(),
         }
     }
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        match crate::start::ui_focus() {
-            Some(code) => Ok(start_fragment(self.hwnd, code)),
+        match (self.src.focus)() {
+            Some(code) => Ok(start_fragment(self.src, self.hwnd, code)),
             None => none(),
         }
     }
@@ -326,13 +362,14 @@ impl IRawElementProviderFragmentRoot_Impl for StartRoot_Impl {
 
 #[implement(IRawElementProviderSimple, IRawElementProviderFragment, IInvokeProvider, IValueProvider)]
 struct StartItem {
+    src: &'static Surface,
     hwnd: isize,
     code: usize,
 }
 
 impl StartItem_Impl {
     fn node(&self) -> Result<crate::start::UiNode> {
-        match crate::start::ui_nodes().into_iter().find(|n| n.code == self.code) {
+        match (self.src.nodes)().into_iter().find(|n| n.code == self.code) {
             Some(n) => Ok(n),
             None => gone(),
         }
@@ -341,7 +378,7 @@ impl StartItem_Impl {
         self.code == crate::start::Focus::Search.code()
     }
     fn copy(&self) -> StartItem {
-        StartItem { hwnd: self.hwnd, code: self.code }
+        StartItem { src: self.src, hwnd: self.hwnd, code: self.code }
     }
 }
 
@@ -379,9 +416,9 @@ impl IRawElementProviderSimple_Impl for StartItem_Impl {
             UIA_IsKeyboardFocusablePropertyId | UIA_IsEnabledPropertyId => VARIANT::from(true),
             UIA_IsInvokePatternAvailablePropertyId => VARIANT::from(!edit),
             UIA_IsValuePatternAvailablePropertyId => VARIANT::from(edit),
-            UIA_ValueValuePropertyId if edit => VARIANT::from(crate::start::ui_query().as_str()),
+            UIA_ValueValuePropertyId if edit => VARIANT::from((self.src.query)().as_str()),
             UIA_ValueIsReadOnlyPropertyId if edit => VARIANT::from(false),
-            UIA_HasKeyboardFocusPropertyId => VARIANT::from(crate::start::ui_focus() == Some(self.code)),
+            UIA_HasKeyboardFocusPropertyId => VARIANT::from((self.src.focus)() == Some(self.code)),
             UIA_IsOffscreenPropertyId => VARIANT::from(node.is_none()),
             _ => VARIANT::default(),
         })
@@ -394,13 +431,13 @@ impl IRawElementProviderSimple_Impl for StartItem_Impl {
 impl IRawElementProviderFragment_Impl for StartItem_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
         if direction == NavigateDirection_Parent {
-            return Ok(StartRoot { hwnd: self.hwnd }.into());
+            return Ok(StartRoot { src: self.src, hwnd: self.hwnd }.into());
         }
-        let nodes = crate::start::ui_nodes();
+        let nodes = (self.src.nodes)();
         let Some(i) = nodes.iter().position(|n| n.code == self.code) else { return none() };
         match direction {
-            NavigateDirection_NextSibling => start_at(self.hwnd, &nodes, i + 1),
-            NavigateDirection_PreviousSibling if i > 0 => start_at(self.hwnd, &nodes, i - 1),
+            NavigateDirection_NextSibling => start_at(self.src, self.hwnd, &nodes, i + 1),
+            NavigateDirection_PreviousSibling if i > 0 => start_at(self.src, self.hwnd, &nodes, i - 1),
             _ => none(),
         }
     }
@@ -423,18 +460,18 @@ impl IRawElementProviderFragment_Impl for StartItem_Impl {
         Ok(std::ptr::null_mut())
     }
     fn SetFocus(&self) -> Result<()> {
-        crate::start::ui_set_focus(self.code);
+        (self.src.set_focus)(self.code);
         Ok(())
     }
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> {
-        Ok(StartRoot { hwnd: self.hwnd }.into())
+        Ok(StartRoot { src: self.src, hwnd: self.hwnd }.into())
     }
 }
 
 impl IInvokeProvider_Impl for StartItem_Impl {
     fn Invoke(&self) -> Result<()> {
         self.node()?;
-        crate::start::ui_invoke(self.code);
+        (self.src.invoke)(self.code);
         Ok(())
     }
 }
@@ -442,11 +479,11 @@ impl IInvokeProvider_Impl for StartItem_Impl {
 impl IValueProvider_Impl for StartItem_Impl {
     fn SetValue(&self, val: &windows::core::PCWSTR) -> Result<()> {
         let text = unsafe { val.to_string() }.unwrap_or_default();
-        crate::start::ui_set_query(&text);
+        (self.src.set_query)(&text);
         Ok(())
     }
     fn Value(&self) -> Result<windows::core::BSTR> {
-        Ok(windows::core::BSTR::from(crate::start::ui_query()))
+        Ok(windows::core::BSTR::from((self.src.query)()))
     }
     fn IsReadOnly(&self) -> Result<windows::Win32::Foundation::BOOL> {
         Ok(false.into())
