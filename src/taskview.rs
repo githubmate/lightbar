@@ -30,6 +30,8 @@ const TIMER_OSD: usize = 2;
 const MARGIN: i32 = 40;
 const PAD: i32 = 10;
 const TITLE_H: i32 = 30;
+const ICON: i32 = 24;
+const BIG_ICON: i32 = 40;
 const MAX_THUMB_W: i32 = 440;
 const STRIP_H: i32 = 110;
 const DESK_W: i32 = 150;
@@ -44,6 +46,8 @@ static HWND_OSD: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
 struct Tile {
     target: HWND,
     thumb: isize,
+    /// Eigene Kopie des App-Icons (null = keins); `release_tiles` gibt sie frei.
+    icon: HICON,
     title: String,
     cell: RECT,
     thumb_rect: RECT,
@@ -113,11 +117,21 @@ unsafe fn window_title(h: HWND) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-unsafe fn release_thumbs() {
-    let thumbs: Vec<isize> = with(|s| s.tiles.drain(..).map(|t| t.thumb).collect()).unwrap_or_default();
-    for t in thumbs {
-        if t != 0 {
-            DwmUnregisterThumbnail(t);
+/// Größe des Icons über der Beschriftung in einem Platzhalter der Höhe `h`:
+/// das Icon schrumpft mit der Kachel, die Schrift behält ihre Zeile (rein, testbar).
+fn placeholder_icon(h: i32, big: i32, label: i32) -> i32 {
+    (h - label).clamp(0, big)
+}
+
+/// Kacheln leeren: Miniaturen abmelden, Icon-Kopien freigeben.
+unsafe fn release_tiles() {
+    let tiles: Vec<Tile> = with(|s| std::mem::take(&mut s.tiles)).unwrap_or_default();
+    for t in tiles {
+        if t.thumb != 0 {
+            DwmUnregisterThumbnail(t.thumb);
+        }
+        if !t.icon.is_null() {
+            DestroyIcon(t.icon);
         }
     }
 }
@@ -151,7 +165,7 @@ unsafe fn build() {
     if h.is_null() {
         return;
     }
-    release_thumbs();
+    release_tiles();
     let (work, dpi) = monitor_work();
     let switcher = with(|s| s.switcher).unwrap_or(false);
     let (w, hgt) = (work.right - work.left, work.bottom - work.top);
@@ -204,6 +218,8 @@ unsafe fn build() {
         tiles.push(Tile {
             target,
             thumb: if registered { thumb } else { 0 },
+            // Kopie: die Leiste ersetzt ihre Icons, während die Ansicht offen ist.
+            icon: CopyIcon(crate::bar::app_icon(target)),
             title: window_title(target),
             cell: RECT { left: x0 + pad / 2, top, right: x0 + cell_w - pad / 2, bottom: top + cell_h - pad / 2 },
             thumb_rect: RECT { left: tx, top: ty, right: tx + tw, bottom: ty + th },
@@ -292,7 +308,7 @@ pub unsafe fn hide() {
         return;
     }
     KillTimer(h, TIMER_REBUILD);
-    release_thumbs();
+    release_tiles();
     with(|s| s.switcher = false);
     if IsWindowVisible(h) != 0 {
         ShowWindow(h, SW_HIDE);
@@ -404,7 +420,14 @@ unsafe fn paint(hwnd: HWND) {
                     outline(dc, &t.cell, accent(), px(d, 8));
                 }
                 let pad = px(d, PAD);
-                let row = RECT { left: t.cell.left + pad, top: t.close_rect.top, right: t.close_rect.left - px(d, 4), bottom: t.close_rect.bottom };
+                let is = px(d, ICON);
+                let mut left = t.cell.left + pad;
+                if !t.icon.is_null() {
+                    let y = (t.close_rect.top + t.close_rect.bottom - is) / 2;
+                    DrawIconEx(dc, left, y, t.icon, is, is, 0, null_mut(), DI_NORMAL);
+                    left += is + px(d, 8);
+                }
+                let row = RECT { left, top: t.close_rect.top, right: t.close_rect.left - px(d, 4), bottom: t.close_rect.bottom };
                 text(dc, &t.title, &row, s.font, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 if hover {
                     if inside(&t.close_rect, s.mouse.0, s.mouse.1) {
@@ -414,7 +437,16 @@ unsafe fn paint(hwnd: HWND) {
                 }
                 if t.placeholder {
                     round(dc, &t.thumb_rect, rgb(40, 40, 40), px(d, 6));
-                    text(dc, t!("Minimiert", "Minimized"), &t.thumb_rect, s.font, DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    // Kein Live-Bild: großes App-Icon über der Beschriftung.
+                    let r = t.thumb_rect;
+                    let label = px(d, 22);
+                    let big = if t.icon.is_null() { 0 } else { placeholder_icon(r.bottom - r.top, px(d, BIG_ICON), label) };
+                    let top = r.top + (r.bottom - r.top - big - label) / 2;
+                    if big > 0 {
+                        DrawIconEx(dc, (r.left + r.right - big) / 2, top, t.icon, big, big, 0, null_mut(), DI_NORMAL);
+                    }
+                    let line = RECT { top: top + big, bottom: top + big + label, ..r };
+                    text(dc, t!("Minimiert", "Minimized"), &line, s.font, DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
             }
             for (i, r) in s.desks.iter().enumerate() {
@@ -715,6 +747,13 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn placeholder_icon_leaves_room_for_the_label() {
+        assert_eq!(placeholder_icon(100, 40, 22), 40);
+        assert_eq!(placeholder_icon(50, 40, 22), 28);
+        assert_eq!(placeholder_icon(16, 40, 22), 0);
+    }
 
     #[test]
     fn columns_fit_the_screen() {
