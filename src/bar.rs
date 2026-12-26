@@ -1282,6 +1282,16 @@ unsafe fn window_icon(h: HWND) -> HICON {
     LoadIconW(null_mut(), IDI_APPLICATION)
 }
 
+/// Icon der App hinter einem Fenster, wie die Leiste es zeigt (schon geladen,
+/// also ohne Wartezeit); für noch unbekannte Fenster deren eigenes Icon.
+/// Nur geliehen: sofort kopieren oder zeichnen, nicht freigeben.
+pub(crate) unsafe fn app_icon(h: HWND) -> HICON {
+    with(|s| s.groups.iter().find(|g| g.windows.contains(&h)).map(|g| g.icon))
+        .flatten()
+        .filter(|i| !i.is_null())
+        .unwrap_or_else(|| window_icon(h))
+}
+
 /// Gruppenschlüssel eines Fensters (siehe `key_of`), notfalls das Fenster selbst.
 fn window_key(h: HWND, i: &WinInfo) -> String {
     key_of(i.explicit.as_deref(), i.package.as_deref(), i.exe.as_deref()).unwrap_or_else(|| format!("hwnd:{}", h as usize))
