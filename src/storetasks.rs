@@ -134,7 +134,7 @@ pub fn start() {
     }
     let t = Instant::now();
     while !crate::apphost::ready() {
-        if t.elapsed() > Duration::from_secs(60) || !crate::shellmode::active() {
+        if t.elapsed() > crate::apphost::START_LIMIT || !crate::shellmode::active() {
             log("Autostart Store-Apps: Store-App-Host nicht bereit, ausgelassen");
             return;
         }
