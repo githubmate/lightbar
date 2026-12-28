@@ -12,23 +12,29 @@ use std::sync::Mutex;
 
 /// Womit ein Snip (Win+Shift+S im Shell-Modus) nach dem Speichern zum
 /// Bearbeiten geöffnet wird (Markieren, Zeichnen, Zuschneiden).
+///
+/// Kein Snipping Tool: Über seinen Ausführungsalias (der einzige Weg ohne
+/// Explorer) öffnet es nur ein leeres Fenster, die Datei auf der
+/// Befehlszeile übergeht es (Test auf dem ARM64-Gerät). Paint nimmt sie an.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SnipEditor {
-    SnippingTool,
     Paint,
     None,
 }
 
 impl SnipEditor {
-    pub const ALL: [SnipEditor; 3] = [SnipEditor::SnippingTool, SnipEditor::Paint, SnipEditor::None];
+    pub const ALL: [SnipEditor; 2] = [SnipEditor::Paint, SnipEditor::None];
     pub fn key(self) -> &'static str {
         match self {
-            SnipEditor::SnippingTool => "snipping_tool",
             SnipEditor::Paint => "paint",
             SnipEditor::None => "none",
         }
     }
     fn parse(s: &str) -> Option<Self> {
+        // Frühere Wahl „snipping_tool“ öffnete ein leeres Fenster: jetzt Paint.
+        if s == "snipping_tool" {
+            return Some(SnipEditor::Paint);
+        }
         Self::ALL.into_iter().find(|e| e.key() == s)
     }
 }
@@ -345,7 +351,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), snip_editor: SnipEditor::SnippingTool, store_apps: true, command_center: true, command_history: true, activity: false, activity_paused: false, activity_titles: true, activity_days: 14, context_bar: true, context_dev: true, context_media: true, context_calls: true, context_workflows: true, context_drag: true };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), snip_editor: SnipEditor::Paint, store_apps: true, command_center: true, command_history: true, activity: false, activity_paused: false, activity_titles: true, activity_days: 14, context_bar: true, context_dev: true, context_media: true, context_calls: true, context_workflows: true, context_drag: true };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -736,13 +742,14 @@ mod tests {
         let (s2, _) = parse(&serialize(&s, &[]));
         assert_eq!(s2.snip_folder, "D:\\Snips");
         assert!(parse("").0.snip_folder.is_empty());
-        assert_eq!(parse("").0.snip_editor, SnipEditor::SnippingTool);
+        assert_eq!(parse("").0.snip_editor, SnipEditor::Paint);
+        assert_eq!(parse("snip_editor=snipping_tool").0.snip_editor, SnipEditor::Paint);
         for e in SnipEditor::ALL {
             let mut s = parse("").0;
             s.snip_editor = e;
             assert_eq!(parse(&serialize(&s, &[])).0.snip_editor, e);
         }
-        assert_eq!(parse("snip_editor=bogus").0.snip_editor, SnipEditor::SnippingTool);
+        assert_eq!(parse("snip_editor=bogus").0.snip_editor, SnipEditor::Paint);
     }
 
     use super::*;

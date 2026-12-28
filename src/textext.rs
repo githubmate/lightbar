@@ -460,17 +460,16 @@ unsafe fn screenshot_path(chosen: &str) -> Option<std::path::PathBuf> {
 /// Gespeicherten Snip zum Bearbeiten öffnen (Markieren, Zeichnen …).
 /// Ohne Explorer geht das nur über den Ausführungsalias der App mit dem Pfad
 /// als Argument (Protokoll- und Dateityp-Aktivierung laufen über Explorer).
-/// Snipping Tool, sonst Paint; das Bild liegt schon gespeichert und in der
-/// Zwischenablage, ein Fehlschlag kostet also nichts.
+/// Paint (Snipping Tool übergeht die Datei so, siehe `SnipEditor`); das Bild
+/// liegt schon gespeichert und in der Zwischenablage, ein Fehlschlag kostet
+/// also nichts.
 fn open_in_editor(editor: crate::settings::SnipEditor, path: &std::path::Path) {
     use crate::settings::SnipEditor;
-    const SNIPPING_TOOL: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
     const PAINT: &str = "Microsoft.Paint_8wekyb3d8bbwe!App";
     let file = path.to_string_lossy();
     let paint = || crate::apps::open_file_with(PAINT, &file) || unsafe { util::shell_exec("open", "mspaint.exe", &quote_arg(&file)) };
     let ok = match editor {
         SnipEditor::None => return,
-        SnipEditor::SnippingTool => crate::apps::open_file_with(SNIPPING_TOOL, &file) || paint(),
         SnipEditor::Paint => paint(),
     };
     util::log(&format!("Snip: zum Bearbeiten öffnen ({}): {ok}", editor.key()));
