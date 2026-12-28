@@ -1924,12 +1924,18 @@ const ID_WORKFLOW_EXAMPLES: usize = 1025;
 const ID_WORKFLOW_STOP: usize = 1026;
 
 /// Untermenü „Snips“ (nur Shell-Modus): wohin Win+Shift+S speichert.
+use crate::settings::SnipEditor;
+
 fn snip_items<'a>(s: &crate::settings::Settings, label: &'a str) -> Vec<Item<'a>> {
     vec![
         Item::Label(label),
         Item::Sep,
         Item::Cmd(35, t!("Speicherordner wählen …", "Choose save folder…")),
         Item::Check(36, t!("Windows-Ordner Bildschirmfotos", "Windows Screenshots folder"), s.snip_folder.is_empty()),
+        Item::Sep,
+        Item::Check(38, t!("Danach im Snipping Tool bearbeiten", "Then edit in Snipping Tool"), s.snip_editor == SnipEditor::SnippingTool),
+        Item::Check(39, t!("Danach in Paint bearbeiten", "Then edit in Paint"), s.snip_editor == SnipEditor::Paint),
+        Item::Check(40, t!("Nicht öffnen", "Don't open"), s.snip_editor == SnipEditor::None),
     ]
 }
 
@@ -2114,6 +2120,9 @@ unsafe fn bar_menu(hwnd: HWND) {
         34 => crate::welcome::edit(),
         35 => crate::textext::choose_snip_folder(hwnd),
         36 => crate::settings::update(|s| s.snip_folder.clear()),
+        38 => crate::settings::update(|s| s.snip_editor = SnipEditor::SnippingTool),
+        39 => crate::settings::update(|s| s.snip_editor = SnipEditor::Paint),
+        40 => crate::settings::update(|s| s.snip_editor = SnipEditor::None),
         37 => crate::apphost::toggle(),
         n if crate::genbg::command(n) => {}
         n if crate::awake::command(n) => {}

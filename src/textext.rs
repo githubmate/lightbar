@@ -321,13 +321,17 @@ unsafe fn finish_snip(hwnd: HWND) {
 /// Bild kopieren und speichern; gibt `BUSY` am Ende frei.
 unsafe fn save_snip(buf: Vec<u8>, w: i32, h: i32) {
     let copied = set_clipboard_dib(&buf, w, h);
-    let chosen = crate::settings::get().snip_folder;
+    let (chosen, editor) = {
+        let s = crate::settings::get();
+        (s.snip_folder, s.snip_editor)
+    };
     let spawned = std::thread::Builder::new().name("snip".into()).stack_size(256 * 1024).spawn(move || {
         let _com = util::ComGuard::mta();
         let saved = match screenshot_path(&chosen) {
             Some(path) => match save_png(&path, &buf, w, h) {
                 Ok(()) => {
                     util::log(&format!("Snip: {}x{} gespeichert: {}", w, h, path.display()));
+                    open_in_editor(editor, &path);
                     if let (Some(dir), Ok(mut f)) = (path.parent(), SNIP_FOLDER.lock()) {
                         *f = display_folder(dir, std::env::var_os("USERPROFILE").as_deref().map(std::path::Path::new));
                     }
@@ -451,6 +455,30 @@ unsafe fn screenshot_path(chosen: &str) -> Option<std::path::PathBuf> {
     (1..100u32)
         .map(|n| dir.join(screenshot_name(t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, n)))
         .find(|p| !p.exists())
+}
+
+/// Gespeicherten Snip zum Bearbeiten öffnen (Markieren, Zeichnen …).
+/// Ohne Explorer geht das nur über den Ausführungsalias der App mit dem Pfad
+/// als Argument (Protokoll- und Dateityp-Aktivierung laufen über Explorer).
+/// Snipping Tool, sonst Paint; das Bild liegt schon gespeichert und in der
+/// Zwischenablage, ein Fehlschlag kostet also nichts.
+fn open_in_editor(editor: crate::settings::SnipEditor, path: &std::path::Path) {
+    use crate::settings::SnipEditor;
+    const SNIPPING_TOOL: &str = "Microsoft.ScreenSketch_8wekyb3d8bbwe!App";
+    const PAINT: &str = "Microsoft.Paint_8wekyb3d8bbwe!App";
+    let file = path.to_string_lossy();
+    let paint = || crate::apps::open_file_with(PAINT, &file) || unsafe { util::shell_exec("open", "mspaint.exe", &quote_arg(&file)) };
+    let ok = match editor {
+        SnipEditor::None => return,
+        SnipEditor::SnippingTool => crate::apps::open_file_with(SNIPPING_TOOL, &file) || paint(),
+        SnipEditor::Paint => paint(),
+    };
+    util::log(&format!("Snip: zum Bearbeiten öffnen ({}): {ok}", editor.key()));
+}
+
+/// Pfad als ein Befehlszeilenargument (Pfade enthalten kein `"`).
+pub(crate) fn quote_arg(s: &str) -> String {
+    format!("\"{}\"", s.trim_matches('"'))
 }
 
 /// Ordner, in dem Snips jetzt landen (für das Menü; ohne ihn anzulegen).
@@ -701,6 +729,12 @@ mod tests {
         assert_eq!(display_folder(Path::new(r"C:\Users\a\OneDrive\Pictures\Screenshots"), p), r"OneDrive\Pictures\Screenshots");
         assert_eq!(display_folder(Path::new(r"D:\Shots"), p), r"D:\Shots");
         assert_eq!(display_folder(Path::new(r"D:\Shots"), None), r"D:\Shots");
+    }
+
+    #[test]
+    fn file_argument_is_quoted_once() {
+        assert_eq!(quote_arg(r"C:\A B\x.png"), r#""C:\A B\x.png""#);
+        assert_eq!(quote_arg(r#""C:\x.png""#), r#""C:\x.png""#);
     }
 
     #[test]
