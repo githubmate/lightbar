@@ -5,6 +5,9 @@
 //! Klick auf eine Miniatur aktiviert das Fenster, Mittelklick oder X schließt es.
 //! Die Vorschau bleibt dabei offen: Sobald ein Fenster wirklich weg ist, meldet
 //! die Leiste das (`sync`) und die übrigen Kacheln rücken nach.
+//!
+//! Das Fenster unter der Maus wird auch auf dem Bildschirm hervorgehoben
+//! (`spotlight.rs`).
 
 use std::cell::RefCell;
 use std::ffi::c_void;
@@ -21,6 +24,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::util::*;
 
 const TIMER_HIDE: usize = 1;
+const TIMER_SPOT: usize = 2;
+/// Verweildauer bis zum ersten Hervorheben, damit beim Durchqueren nichts blitzt.
+const SPOT_MS: u32 = 120;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 // Logische Maße
@@ -55,6 +61,10 @@ struct State {
     /// Fenster der Kachel, auf der eine Maustaste gedrückt wurde. Kacheln können
     /// bis zum Loslassen nachrücken – dann darf es nicht das nächste treffen.
     pressed: HWND,
+    /// Fenster der Kachel unter der Maus (hervorgehoben oder gleich so weit).
+    spot: HWND,
+    /// Leiste, zu der die Vorschau gehört.
+    bar: HWND,
     /// Raster und Platz der offenen Vorschau, zum Nachrücken in `sync`.
     cols: i32,
     cell: (i32, i32),
@@ -82,8 +92,8 @@ pub fn visible() -> bool {
     unsafe { !h.is_null() && IsWindowVisible(h) != 0 }
 }
 
-/// Vorschau für die Fenster `targets` neben `anchor` (Button, Bildschirmkoordinaten).
-pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
+/// Vorschau für die Fenster `targets` neben `anchor` (Button der Leiste `bar`, Bildschirmkoordinaten).
+pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, bar: HWND, dpi: u32) {
     let h = hwnd();
     let targets: Vec<HWND> = targets.iter().copied().filter(|&t| IsWindow(t) != 0).collect();
     if h.is_null() || targets.is_empty() {
@@ -94,6 +104,7 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
     if visible() && same {
         return;
     }
+    spot_off();
     release_thumbs();
 
     // Viele Fenster: erst kleinere Miniaturen, dann mehrere Reihen – und notfalls
@@ -185,6 +196,7 @@ pub unsafe fn show(targets: &[HWND], icon: HICON, anchor: RECT, dpi: u32) {
         }
         s.items = items;
         s.pressed = null_mut();
+        s.bar = bar;
         s.cols = cols;
         s.cell = (cell_w, row_h);
         s.pos = (x, y);
@@ -311,6 +323,45 @@ pub unsafe fn sync(open: &[HWND]) {
     SetWindowPos(h, HWND_TOPMOST, x, y, w, hgt, SWP_NOACTIVATE);
     place_thumbs();
     InvalidateRect(h, null(), 0);
+    track_spot(h);
+}
+
+/// Hervorhebung der Kachel unter der Maus folgen lassen: das erste Mal nach
+/// kurzer Verweildauer, danach von Kachel zu Kachel sofort.
+unsafe fn track_spot(hwnd: HWND) {
+    let changed = with(|s| {
+        let now = s.items.iter().find(|i| inside(&i.cell, s.mouse.0, s.mouse.1)).map_or(null_mut(), |i| i.target);
+        (std::mem::replace(&mut s.spot, now) != now).then_some(now)
+    })
+    .flatten();
+    let Some(target) = changed else { return };
+    if target.is_null() {
+        spot_off();
+    } else if crate::spotlight::visible() {
+        spot_show();
+    } else {
+        SetTimer(hwnd, TIMER_SPOT, SPOT_MS, None);
+    }
+}
+
+unsafe fn spot_show() {
+    if let Some((target, bar, dpi)) = with(|s| (s.spot, s.bar, s.dpi)).filter(|s| !s.0.is_null()) {
+        crate::spotlight::show(target, bar, dpi);
+    }
+}
+
+unsafe fn spot_off() {
+    with(|s| s.spot = null_mut());
+    KillTimer(hwnd(), TIMER_SPOT);
+    crate::spotlight::hide();
+}
+
+/// Fenster soll sich schließen: Hervorhebung weg, bis die Maus auf einer anderen
+/// Kachel steht. Sonst verdeckte das Bild eine Rückfrage der App (Speichern?).
+unsafe fn close_target(target: HWND) {
+    KillTimer(hwnd(), TIMER_SPOT);
+    crate::spotlight::hide();
+    PostMessageW(target, WM_CLOSE, 0, 0);
 }
 
 unsafe fn window_title(h: HWND) -> String {
@@ -334,6 +385,7 @@ pub unsafe fn hide() {
         return;
     }
     KillTimer(h, TIMER_HIDE);
+    spot_off();
     release_thumbs();
     if IsWindowVisible(h) != 0 {
         ShowWindow(h, SW_HIDE);
@@ -407,6 +459,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             if wp == TIMER_HIDE {
                 hide();
+            } else if wp == TIMER_SPOT {
+                KillTimer(hwnd, TIMER_SPOT);
+                spot_show();
             }
             0
         }
@@ -422,6 +477,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 TrackMouseEvent(&mut tme);
             }
+            track_spot(hwnd);
             InvalidateRect(hwnd, null(), 0);
             0
         }
@@ -430,6 +486,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 s.mouse = (-1, -1);
                 s.tracking = false;
             });
+            track_spot(hwnd);
             InvalidateRect(hwnd, null(), 0);
             schedule_hide();
             0
@@ -446,7 +503,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if on_close {
                 // Die Kachel bleibt, bis das Fenster wirklich weg ist (`sync`) –
                 // die App kann noch nach dem Speichern fragen.
-                PostMessageW(target, WM_CLOSE, 0, 0);
+                close_target(target);
             } else {
                 hide();
                 if IsIconic(target) != 0 {
@@ -459,7 +516,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MBUTTONUP => {
             let (x, y) = xy(lp);
             if let Some((target, _)) = released_on(x, y) {
-                PostMessageW(target, WM_CLOSE, 0, 0);
+                close_target(target);
             }
             0
         }
@@ -502,6 +559,8 @@ pub unsafe fn create(inst: HINSTANCE) {
             mouse: (-1, -1),
             tracking: false,
             pressed: null_mut(),
+            spot: null_mut(),
+            bar: null_mut(),
             cols: 1,
             cell: (0, 0),
             pos: (0, 0),

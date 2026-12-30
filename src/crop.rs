@@ -248,7 +248,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 /// Bildschirmrechteck → Quellrechteck der Miniatur (rein, testbar). DWM rechnet
 /// in den Pixeln des Quellfensters ab seiner Fensterecke; bei DPI-unabhängigen
 /// (von Windows skalierten) Fenstern weicht das von unseren Pixeln ab.
-fn source_rect(sel: RECT, window: RECT, source_size: (i32, i32)) -> RECT {
+pub fn source_rect(sel: RECT, window: RECT, source_size: (i32, i32)) -> RECT {
     let (ww, wh) = ((window.right - window.left).max(1) as f64, (window.bottom - window.top).max(1) as f64);
     let (sx, sy) = (source_size.0 as f64 / ww, source_size.1 as f64 / wh);
     let map = |v: i32, o: i32, s: f64| ((v - o) as f64 * s).round() as i32;

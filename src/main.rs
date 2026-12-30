@@ -39,6 +39,7 @@ mod package;
 mod paste;
 mod qsys;
 mod quick;
+mod spotlight;
 mod sysicons;
 mod send;
 mod settings;
@@ -293,6 +294,7 @@ fn main() {
         sysicons::create(inst);
         tooltip::create(inst);
         preview::create(inst);
+        spotlight::create(inst);
         if shellmode::active() {
             taskview::create(inst);
         }
