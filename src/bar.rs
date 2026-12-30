@@ -2062,7 +2062,7 @@ unsafe fn bar_menu(hwnd: HWND) {
     if crate::shellmode::active() {
         // Ohne Store-App-Host startet die Einstellungen-App nicht, und die
         // Systemsteuerung hat keine Taskleisten-Seite: Eintrag weglassen.
-        if !crate::apphost::ready() {
+        if !crate::apphost::ready() && !crate::apphost::starting() {
             items.retain(|it| !matches!(it, Item::Cmd(2, _)));
         }
         if let Some(i) = items.iter().position(|it| matches!(it, Item::Cmd(30, _))) {

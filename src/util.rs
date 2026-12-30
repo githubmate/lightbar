@@ -512,11 +512,13 @@ pub unsafe fn shell_exec(verb: &str, target: &str, args: &str) -> bool {
 
 /// Ersatz für eine `ms-settings:`-Seite im Shell-Modus: Ohne Explorer startet
 /// die Einstellungen-App nicht (sie hängt ~45 s und erscheint nie), also das
-/// klassische Gegenstück: (Programm, Argumente). Rein, testbar.
-pub fn settings_fallback(uri: &str) -> (&'static str, &'static str) {
+/// klassische Gegenstück: (Programm, Argumente). `None`: Es gibt keines.
+/// bthprops.cpl zählt nicht, es öffnet unter Windows 11 selbst nur die
+/// Einstellungen-App („Klasse nicht registriert“). Rein, testbar.
+pub fn settings_fallback(uri: &str) -> Option<(&'static str, &'static str)> {
     let u = uri.split_once(':').map_or("", |(_, r)| r).to_ascii_lowercase();
     let cpl = |c: &'static str| ("control.exe", c);
-    match u.as_str() {
+    Some(match u.as_str() {
         "apps-volume" => ("sndvol.exe", ""),
         _ if u.starts_with("sound") => cpl("mmsys.cpl"),
         _ if u.starts_with("network") => cpl("ncpa.cpl"),
@@ -529,9 +531,52 @@ pub fn settings_fallback(uri: &str) -> (&'static str, &'static str) {
         _ if u.starts_with("about") => ("sysdm.cpl", ""),
         _ if u.starts_with("yourinfo") => ("netplwiz.exe", ""),
         _ if u.starts_with("devicediscovery") => ("DevicePairingWizard.exe", ""),
-        _ if u.starts_with("bluetooth") => cpl("bthprops.cpl"),
-        _ => ("control.exe", ""),
+        _ => return None,
+    })
+}
+
+/// Einstellungsseite, die auf den Store-App-Host wartet (die zuletzt gewünschte).
+static WAITING_PAGE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Der Store-App-Host startet noch (kurz nach der Anmeldung): Seite öffnen,
+/// sobald er bereit ist. Weitere Klicks tauschen nur die Seite aus.
+fn open_settings_when_ready(target: &str) {
+    let first = match WAITING_PAGE.lock() {
+        Ok(mut p) => p.replace(target.to_string()).is_none(),
+        Err(_) => return,
+    };
+    crate::workflow::post_ui(|| unsafe {
+        crate::notice::show(t!("Einstellungen", "Settings"), t!("Windows startet noch. Die Seite öffnet sich gleich von selbst.", "Windows is still starting. The page will open by itself shortly."));
+    });
+    if !first {
+        return;
     }
+    log(&format!("{target}: warte auf den Store-App-Host"));
+    std::thread::spawn(|| {
+        while crate::apphost::starting() {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let page = WAITING_PAGE.lock().ok().and_then(|mut p| p.take());
+        if let Some(page) = page {
+            // `starting` ist jetzt falsch: öffnet die Seite oder den Ersatz.
+            crate::workflow::post_ui(move || unsafe { shell_open(&page, "", SW_SHOWNORMAL) });
+        }
+    });
+}
+
+/// Seite ohne klassisches Gegenstück, und die Einstellungen-App läuft nicht:
+/// für Bluetooth die eigene Geräteliste, sonst die Systemsteuerung.
+unsafe fn settings_unavailable(target: &str) -> bool {
+    if !target.to_ascii_lowercase().starts_with("ms-settings:bluetooth") {
+        log(&format!("{target}: Einstellungen-App läuft ohne Explorer nicht, öffne control.exe"));
+        return shell_exec_show("open", "control.exe", "", SW_SHOWNORMAL);
+    }
+    log(&format!("{target}: Einstellungen-App läuft ohne Explorer nicht, öffne die Geräteliste"));
+    crate::workflow::post_ui(|| unsafe {
+        crate::quick::open_bluetooth();
+        crate::notice::show("Bluetooth", t!("Die Windows-Einstellungen sind gerade nicht verfügbar", "Windows Settings is not available right now"));
+    });
+    true
 }
 
 unsafe fn shell_exec_show(verb: &str, target: &str, args: &str, show: i32) -> bool {
@@ -549,7 +594,13 @@ unsafe fn shell_exec_show(verb: &str, target: &str, args: &str, show: i32) -> bo
         return true;
     }
     if settings && crate::tray::explorer_tray(crate::bar::hwnd()).is_null() {
-        let (exe, a) = settings_fallback(target);
+        let Some((exe, a)) = settings_fallback(target) else {
+            if crate::apphost::starting() {
+                open_settings_when_ready(target);
+                return true;
+            }
+            return settings_unavailable(target);
+        };
         log(&format!("{target}: Einstellungen-App läuft ohne Explorer nicht, öffne {exe} {a}"));
         return shell_exec_show(verb, exe, a, show);
     }
@@ -739,14 +790,16 @@ mod tests {
 
     #[test]
     fn settings_pages_map_to_control_panel() {
-        assert_eq!(settings_fallback("ms-settings:network-status"), ("control.exe", "ncpa.cpl"));
-        assert_eq!(settings_fallback("ms-settings:sound"), ("control.exe", "mmsys.cpl"));
-        assert_eq!(settings_fallback("ms-settings:apps-volume"), ("sndvol.exe", ""));
-        assert_eq!(settings_fallback("ms-settings:powersleep"), ("control.exe", "powercfg.cpl"));
-        assert_eq!(settings_fallback("ms-settings:batterysaver"), ("control.exe", "powercfg.cpl"));
-        assert_eq!(settings_fallback("ms-settings-connectabledevices:devicediscovery"), ("DevicePairingWizard.exe", ""));
-        assert_eq!(settings_fallback("ms-settings:"), ("control.exe", ""));
-        assert_eq!(settings_fallback("ms-settings:camera"), ("control.exe", ""));
+        assert_eq!(settings_fallback("ms-settings:network-status"), Some(("control.exe", "ncpa.cpl")));
+        assert_eq!(settings_fallback("ms-settings:sound"), Some(("control.exe", "mmsys.cpl")));
+        assert_eq!(settings_fallback("ms-settings:apps-volume"), Some(("sndvol.exe", "")));
+        assert_eq!(settings_fallback("ms-settings:powersleep"), Some(("control.exe", "powercfg.cpl")));
+        assert_eq!(settings_fallback("ms-settings:batterysaver"), Some(("control.exe", "powercfg.cpl")));
+        assert_eq!(settings_fallback("ms-settings-connectabledevices:devicediscovery"), Some(("DevicePairingWizard.exe", "")));
+        assert_eq!(settings_fallback("ms-settings:"), None);
+        assert_eq!(settings_fallback("ms-settings:camera"), None);
+        // bthprops.cpl only opens the Settings app again.
+        assert_eq!(settings_fallback("ms-settings:bluetooth"), None);
     }
 
     fn temp_dir(tag: &str) -> std::path::PathBuf {

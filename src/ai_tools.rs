@@ -299,8 +299,9 @@ impl Call {
                 Call::OpenSettings(name, uri) => {
                     // Ohne Explorer startet die Einstellungen-App nicht (sie
                     // hängt dann 45 s): klassische Systemsteuerung stattdessen.
-                    if crate::shellmode::active() && !crate::apphost::ready() {
-                        let cpl = control_panel_for(uri);
+                    // Startet der Store-App-Host noch, wartet `shell_open`.
+                    let cpl = control_panel_for(uri);
+                    if crate::shellmode::active() && !crate::apphost::ready() && (cpl.is_some() || !crate::apphost::starting()) {
                         shell_open("control.exe", cpl.unwrap_or(""), SW_SHOWNORMAL);
                         return Ok(match cpl {
                             Some(c) => tf!("Die Einstellungen-App läuft ohne Explorer nicht; stattdessen Systemsteuerung ({c}) für {name} geöffnet.", "The Settings app doesn't run without Explorer; opened Control Panel ({c}) for {name} instead."),

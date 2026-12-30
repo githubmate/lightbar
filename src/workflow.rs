@@ -541,6 +541,14 @@ pub fn later(f: impl FnOnce() + 'static) {
     unsafe { PostMessageW(crate::bar::hwnd(), crate::bar::WM_BAR_CALL, 0, 0) };
 }
 
+/// Run `f` on the UI thread without waiting for it.
+pub fn post_ui(f: impl FnOnce() + Send + 'static) {
+    if let Ok(mut c) = CALLS.lock() {
+        c.push(Box::new(f));
+    }
+    unsafe { PostMessageW(crate::bar::hwnd(), crate::bar::WM_BAR_CALL, 0, 0) };
+}
+
 /// Run `f` on the UI thread and wait for it. The UI thread never waits for a
 /// workflow, so this cannot deadlock.
 fn on_ui<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {

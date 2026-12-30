@@ -32,8 +32,11 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::util::log;
 
 pub const EXE: &str = "shellappruntime.exe";
-/// The host gets this long to create its shell window.
+/// The host usually creates its shell window within this time.
 const START_WAIT: Duration = Duration::from_secs(15);
+/// Right after Windows starts it can take over a minute. Until this limit a
+/// living host counts as `starting`.
+pub const START_LIMIT: Duration = Duration::from_secs(180);
 const EXIT_WAIT_MS: u32 = 1500;
 
 /// Process id last recognised as the host (0 = none), so that `ready` needs no
@@ -98,6 +101,11 @@ pub fn ready() -> bool {
     crate::shellmode::active() && unsafe { owner() } != 0
 }
 
+/// Is the host on its way, so that waiting for `ready` makes sense?
+pub fn starting() -> bool {
+    STARTING.load(Ordering::Acquire) && !ready()
+}
+
 /// Start the host on a worker thread (Explorer must be gone). Repeated calls
 /// are harmless; a host left by a crashed Lightbar is reused.
 pub unsafe fn start() {
@@ -130,15 +138,30 @@ pub unsafe fn start() {
         // Detached, so that Task Manager doesn't count the host and the apps
         // it starts as Lightbar's memory.
         let started = crate::startup::run_command(&format!("\"{}\"", exe.display()));
-        // No event announces the shell window: look for it, for a short while.
-        while started && owner() == 0 && t.elapsed() < START_WAIT && crate::shellmode::active() {
-            std::thread::sleep(Duration::from_millis(100));
+        // No event announces the shell window: look for it, after a while less
+        // often and only as long as the host lives.
+        let wanted = || crate::settings::get().store_apps && crate::shellmode::active();
+        let mut late = false;
+        while started && owner() == 0 && t.elapsed() < START_LIMIT && wanted() {
+            if t.elapsed() < START_WAIT {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            if !late {
+                late = true;
+                log(&format!("Store-App-Host nach {} ms noch nicht bereit, warte weiter", t.elapsed().as_millis()));
+                hide_minimized();
+            }
+            if crate::shellmode::pids_in_session(EXE).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
         }
         log(&format!("Store-App-Host gestartet: {started}, bereit: {} (nach {} ms)", owner() != 0, t.elapsed().as_millis()));
         STARTING.store(false, Ordering::Release);
         hide_minimized();
         // Switched off, or Lightbar gave up shell mode, while it was starting.
-        if !crate::settings::get().store_apps || !crate::shellmode::active() {
+        if !wanted() {
             stop();
         }
     });
