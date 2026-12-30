@@ -2290,7 +2290,7 @@ unsafe fn show_tip(hwnd: HWND) {
     let Some(r) = rect_of(hwnd, hover) else { return };
     let anchor = element_anchor(hwnd, r);
     if let Some((targets, icon)) = window_at(hover) {
-        crate::preview::show(&targets, icon, anchor, dpi);
+        crate::preview::show(&targets, icon, anchor, hwnd, dpi);
     } else {
         crate::tooltip::show(&tip_text(hover), anchor, dpi);
     }
