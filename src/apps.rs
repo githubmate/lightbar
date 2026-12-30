@@ -222,6 +222,16 @@ fn launch_without_explorer(id: &str) -> bool {
     true
 }
 
+/// Store-App mit einer Datei öffnen, über ihren Ausführungsalias (geht ohne
+/// Explorer). `false`, wenn die App keinen Alias hat oder der Start scheitert.
+pub fn open_file_with(aumid: &str, file: &str) -> bool {
+    let Some(alias) = execution_alias(aumid) else {
+        crate::util::log(&format!("Datei öffnen: kein Ausführungsalias für {aumid}"));
+        return false;
+    };
+    unsafe { crate::util::shell_exec("open", &alias, &crate::textext::quote_arg(file)) }
+}
+
 /// Ausführungsalias einer Store-App (`Familie!App`). Hat das Paket mehrere,
 /// zählt der, dessen Name der App-ID am nächsten kommt, sonst der erste.
 fn execution_alias(aumid: &str) -> Option<String> {
