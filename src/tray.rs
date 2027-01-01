@@ -242,6 +242,15 @@ impl TrayIcon {
         self.owner == handle32(nid.hwnd) && self.uid == nid.uid
     }
 
+    /// Same rule as Windows: a GUID names the icon, otherwise window and id.
+    fn asked_for(&self, q: &IconRectQuery) -> bool {
+        let none = GUID { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+        if !same_guid(&q.guid, &none) {
+            return self.guid.as_ref().is_some_and(|g| same_guid(g, &q.guid));
+        }
+        self.owner == handle32(q.hwnd) && self.uid == q.uid
+    }
+
     unsafe fn apply(&mut self, nid: &NotifyIconData32) {
         if nid.flags & NIF_MESSAGE != 0 {
             self.callback = nid.callback;
@@ -465,6 +474,66 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
         windows_sys::Win32::Graphics::Gdi::UpdateWindow(overflow);
     }
     Some((ok as LRESULT, change))
+}
+
+/// What Shell_NotifyIconGetRect sends to Shell_TrayWnd (WM_COPYDATA, dwData = 3).
+/// It asks twice: `message` 1 = left/top corner, 2 = right/bottom corner.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct IconRectQuery {
+    signature: u32,
+    message: u32,
+    cb_size: u32,
+    _padding: u32,
+    hwnd: u32,
+    uid: u32,
+    guid: GUID,
+}
+
+/// One corner as the shell returns it: x in the low word, y in the high word,
+/// both signed (displays left of or above the main one). 0 means "no such icon".
+fn corner(message: u32, r: &RECT) -> LRESULT {
+    let (x, y) = match message {
+        1 => (r.left, r.top),
+        2 => (r.right, r.bottom),
+        _ => return 0,
+    };
+    ((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as LRESULT
+}
+
+/// Shell_NotifyIconGetRect: where is this icon on the screen? Apps built with the
+/// `tray-icon` crate (Tauri, ArtCraft Launcher) ask on every click and drop the
+/// click without an answer. `None`: not this question, or an icon we don't know.
+pub unsafe fn handle_rect_query(lp: LPARAM) -> Option<LRESULT> {
+    answer_rect_query(lp, |index| icon_rect(index))
+}
+
+unsafe fn answer_rect_query(lp: LPARAM, rect: impl Fn(usize) -> Option<RECT>) -> Option<LRESULT> {
+    let cds = &*(lp as *const COPYDATASTRUCT);
+    if cds.dwData != 3 || cds.lpData.is_null() || (cds.cbData as usize) < size_of::<IconRectQuery>() {
+        return None;
+    }
+    let q = std::ptr::read_unaligned(cds.lpData as *const IconRectQuery);
+    if q.signature != TRAY_SIGNATURE {
+        return None;
+    }
+    let index = ICONS.with(|cell| cell.borrow().iter().position(|i| i.asked_for(&q)))?;
+    Some(rect(index).map_or(0, |r| corner(q.message, &r)))
+}
+
+/// Screen rectangle of an icon: its cell in the open overflow, its place on the
+/// bar, or else (overflow closed) the overflow arrow, as Explorer reports it.
+unsafe fn icon_rect(index: usize) -> Option<RECT> {
+    if ICONS.with(|cell| cell.borrow().get(index).is_none_or(|i| i.place() == Place::Gone)) {
+        return None;
+    }
+    if overflow_visible() {
+        let cell = OVERFLOW.with(|o| o.borrow().cells.iter().find(|c| c.1 == index).map(|c| c.0));
+        if let Some(r) = cell {
+            return Some(crate::util::rect_to_screen(HWND_OVERFLOW.load(std::sync::atomic::Ordering::Relaxed), r));
+        }
+    }
+    crate::bar::tray_icon_rect(index)
 }
 
 /// Tray-Nachricht zusätzlich an Explorer weiterreichen. Explorer führt so
@@ -1138,5 +1207,74 @@ mod tests {
         assert_eq!(classify(Bar, Gone, false, false), (TrayChange::Layout, true));
         assert_eq!(classify(Gone, Overflow, false, false), (TrayChange::Layout, true));
         assert_eq!(classify(Overflow, Bar, false, true), (TrayChange::Layout, true));
+    }
+
+    const TEST_RECT: RECT = RECT { left: 1700, top: 1040, right: 1732, bottom: 1080 };
+    // Display left of and above the main one.
+    const TEST_RECT_NEG: RECT = RECT { left: -220, top: -48, right: -188, bottom: -8 };
+    const TEST_GUID: GUID = GUID { data1: 0x6b1f_0c52, data2: 0x11d4, data3: 0x4c7e, data4: [1, 2, 3, 4, 5, 6, 7, 8] };
+
+    unsafe extern "system" fn test_tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_COPYDATA {
+            let rect = |i: usize| Some(if i == 0 { TEST_RECT } else { TEST_RECT_NEG });
+            return answer_rect_query(lp, rect).unwrap_or(0);
+        }
+        DefWindowProcW(hwnd, msg, wp, lp)
+    }
+
+    /// The real Shell_NotifyIconGetRect against our answer: wire format, both
+    /// corners, negative coordinates, GUID icons, unknown icons.
+    #[test]
+    fn windows_gets_icon_rect_from_us() {
+        use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
+        unsafe {
+            let class = w16("Shell_TrayWnd");
+            let inst = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(null());
+            crate::util::register_class(inst, &class, Some(test_tray_proc), 0);
+            let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
+            assert!(!hwnd.is_null());
+            let icon = |uid, guid| TrayIcon {
+                owner: hwnd,
+                uid,
+                guid,
+                callback: 0,
+                version: 0,
+                icon: null_mut(),
+                tip: String::new(),
+                hidden: false,
+                exe: None,
+                promoted: true,
+            };
+            ICONS.with(|c| *c.borrow_mut() = vec![icon(7, None), icon(8, Some(TEST_GUID))]);
+            let ask = |uid: u32, guid: Option<GUID>| {
+                // Windows asks the topmost window of this class: be it, before Explorer's.
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                assert_eq!(FindWindowW(class.as_ptr(), null()), hwnd);
+                let mut id: NOTIFYICONIDENTIFIER = zeroed();
+                id.cbSize = size_of::<NOTIFYICONIDENTIFIER>() as u32;
+                match guid {
+                    Some(g) => id.guidItem = g,
+                    None => (id.hWnd, id.uID) = (hwnd, uid),
+                }
+                let mut r: RECT = zeroed();
+                let hr = Shell_NotifyIconGetRect(&id, &mut r);
+                (hr, (r.left, r.top, r.right, r.bottom))
+            };
+            let (plain, by_guid, unknown) = (ask(7, None), ask(0, Some(TEST_GUID)), ask(99, None));
+            ICONS.with(|c| c.borrow_mut().clear());
+            DestroyWindow(hwnd);
+            assert_eq!(plain, (S_OK, (1700, 1040, 1732, 1080)));
+            assert_eq!(by_guid, (S_OK, (-220, -48, -188, -8)));
+            assert_ne!(unknown.0, S_OK);
+        }
+    }
+
+    #[test]
+    fn rect_corners() {
+        assert_eq!(size_of::<IconRectQuery>(), 40);
+        let c = corner(1, &TEST_RECT_NEG);
+        assert_eq!((c as u16 as i16, (c >> 16) as u16 as i16), (-220, -48));
+        assert_eq!(corner(2, &TEST_RECT), 1732 | (1080 << 16));
+        assert_eq!(corner(9, &TEST_RECT), 0);
     }
 }

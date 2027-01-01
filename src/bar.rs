@@ -2971,6 +2971,14 @@ unsafe fn clock_menu(hwnd: HWND) {
     }
 }
 
+/// Screen rectangle of a tray icon on the main bar; the overflow arrow when it
+/// has no place there.
+pub unsafe fn tray_icon_rect(index: usize) -> Option<RECT> {
+    let bar = hwnd();
+    let r = rect_of(bar, Hit::Tray(index)).or_else(|| rect_of(bar, Hit::Chevron))?;
+    Some(rect_to_screen(bar, r))
+}
+
 unsafe fn tray_click(hwnd: HWND, index: usize, kind: Click) {
     // Anker = Mitte des Icons, so wie Explorer es meldet.
     let mut pt: POINT = zeroed();
@@ -5501,6 +5509,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         InvalidateRect(self::hwnd(), null(), 0);
                     }
                 }
+                return r;
+            }
+            // Where is this icon? Ours to answer: Explorer doesn't know our layout.
+            if let Some(r) = tray::handle_rect_query(lp) {
                 return r;
             }
             // AppBar & Co. gehören weiter Explorer.
