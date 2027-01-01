@@ -6248,6 +6248,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SettingAction::Look => {
                     reload_accent();
                     if main {
+                        crate::winstyle::accent_changed();
                         update_kbd(hwnd, false);
                     }
                     InvalidateRect(hwnd, null(), 0);
@@ -6257,6 +6258,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 SettingAction::Taskbar => {
                     reload_accent();
                     if main {
+                        crate::winstyle::accent_changed();
                         apply_taskbar_settings();
                         update_kbd(hwnd, false);
                     }

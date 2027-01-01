@@ -18,7 +18,7 @@
 //! (Shell-Hook, ohnehin da) und bei Änderung einer Einstellung.
 
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -305,8 +305,16 @@ fn frames_custom(s: &crate::settings::Settings) -> bool {
     s.window_corners != WindowCorners::Default || s.window_border != FrameColor::Default || s.title_bar != FrameColor::Default
 }
 
+/// Akzentfarben (Rahmen, Titelleiste), mit denen zuletzt alle Fenster gefärbt wurden.
+static APPLIED_ACCENT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+fn accent_pair() -> u64 {
+    (crate::util::accent_base() as u64) << 32 | crate::util::accent() as u64
+}
+
 /// DWM-Werte (Ecken, Rahmen, Titelleiste, Titeltext) zu den Einstellungen (rein, testbar).
-pub fn frame_values(corners: WindowCorners, border: FrameColor, title: FrameColor, accent: u32) -> [u32; 4] {
+/// `line` ist die Akzentfarbe des dünnen Rahmens, `accent` die der Titelleiste.
+pub fn frame_values(corners: WindowCorners, border: FrameColor, title: FrameColor, line: u32, accent: u32) -> [u32; 4] {
     let corner = match corners {
         WindowCorners::Default => 0,
         WindowCorners::Square => 1,
@@ -314,7 +322,7 @@ pub fn frame_values(corners: WindowCorners, border: FrameColor, title: FrameColo
         WindowCorners::SmallRound => 3,
     };
     let border = match border {
-        FrameColor::Accent => accent,
+        FrameColor::Accent => line,
         FrameColor::None => COLOR_NONE,
         _ => COLOR_DEFAULT,
     };
@@ -345,7 +353,7 @@ unsafe fn apply_frame(h: HWND, s: &crate::settings::Settings) {
     if !is_framed(h) || hung(h) {
         return;
     }
-    let v = frame_values(s.window_corners, s.window_border, s.title_bar, crate::util::accent());
+    let v = frame_values(s.window_corners, s.window_border, s.title_bar, crate::util::accent_base(), crate::util::accent());
     // Vor Windows 11 kennt DWM die Attribute nicht und lehnt ab – harmlos.
     for (attr, val) in [DWMWA_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR].into_iter().zip(v) {
         DwmSetWindowAttribute(h, attr, &val as *const u32 as *const _, 4);
@@ -355,8 +363,20 @@ unsafe fn apply_frame(h: HWND, s: &crate::settings::Settings) {
 /// Ecken, Rahmen oder Titelleiste geändert (Menü): auf alle Fenster anwenden.
 pub unsafe fn frames_changed() {
     let s = crate::settings::get();
+    APPLIED_ACCENT.store(accent_pair(), Ordering::Relaxed);
     for h in top_windows() {
         apply_frame(h, &s);
+    }
+}
+
+/// Windows meldet geänderte Farben oder Design: offene Fenster neu färben, aber
+/// nur wenn ein Rahmen die Akzentfarbe nutzt und sie wirklich anders ist
+/// (die Meldung kommt oft und mehrfach).
+pub unsafe fn accent_changed() {
+    let s = crate::settings::get();
+    let used = s.window_border == FrameColor::Accent || s.title_bar == FrameColor::Accent;
+    if used && APPLIED_ACCENT.load(Ordering::Relaxed) != accent_pair() {
+        frames_changed();
     }
 }
 
@@ -367,6 +387,7 @@ pub unsafe fn startup() {
     if !s.fullscreen_all && !frames_custom(&s) {
         return;
     }
+    APPLIED_ACCENT.store(accent_pair(), Ordering::Relaxed);
     for h in top_windows() {
         if s.fullscreen_all && saved(h).is_none() && candidate(h, true) {
             enter(h, false);
@@ -406,10 +427,11 @@ mod tests {
     #[test]
     fn frame_values_follow_the_settings() {
         let accent = 0x00ED_B976; // hellblau (BGR)
-        assert_eq!(frame_values(WindowCorners::Default, FrameColor::Default, FrameColor::Default, accent), [0, COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT]);
-        assert_eq!(frame_values(WindowCorners::Square, FrameColor::None, FrameColor::Dark, accent), [1, COLOR_NONE, DARK_CAPTION, WHITE]);
+        let line = 0x00D4_7800; // gewählte Farbe, kräftiger
+        assert_eq!(frame_values(WindowCorners::Default, FrameColor::Default, FrameColor::Default, line, accent), [0, COLOR_DEFAULT, COLOR_DEFAULT, COLOR_DEFAULT]);
+        assert_eq!(frame_values(WindowCorners::Square, FrameColor::None, FrameColor::Dark, line, accent), [1, COLOR_NONE, DARK_CAPTION, WHITE]);
         // Helle Akzentfarbe: schwarzer Text; dunkle: weißer.
-        assert_eq!(frame_values(WindowCorners::Round, FrameColor::Accent, FrameColor::Accent, accent), [2, accent, accent, 0]);
-        assert_eq!(frame_values(WindowCorners::SmallRound, FrameColor::Default, FrameColor::Accent, 0x0040_2000)[2..], [0x0040_2000, WHITE]);
+        assert_eq!(frame_values(WindowCorners::Round, FrameColor::Accent, FrameColor::Accent, line, accent), [2, line, accent, 0]);
+        assert_eq!(frame_values(WindowCorners::SmallRound, FrameColor::Default, FrameColor::Accent, line, 0x0040_2000)[2..], [0x0040_2000, WHITE]);
     }
 }
