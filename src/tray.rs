@@ -477,7 +477,8 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
 }
 
 /// What Shell_NotifyIconGetRect sends to Shell_TrayWnd (WM_COPYDATA, dwData = 3).
-/// It asks twice: `message` 1 = left/top corner, 2 = right/bottom corner.
+/// It asks twice: `message` 1 = left/top corner, 2 = width/height
+/// (Windows adds it to the corner).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct IconRectQuery {
@@ -490,12 +491,12 @@ struct IconRectQuery {
     guid: GUID,
 }
 
-/// One corner as the shell returns it: x in the low word, y in the high word,
+/// Corner or size as the shell returns it: x in the low word, y in the high word,
 /// both signed (displays left of or above the main one). 0 means "no such icon".
-fn corner(message: u32, r: &RECT) -> LRESULT {
+fn corner_or_size(message: u32, r: &RECT) -> LRESULT {
     let (x, y) = match message {
         1 => (r.left, r.top),
-        2 => (r.right, r.bottom),
+        2 => (r.right - r.left, r.bottom - r.top),
         _ => return 0,
     };
     ((x as u16 as u32) | ((y as u16 as u32) << 16)) as i32 as LRESULT
@@ -518,7 +519,7 @@ unsafe fn answer_rect_query(lp: LPARAM, rect: impl Fn(usize) -> Option<RECT>) ->
         return None;
     }
     let index = ICONS.with(|cell| cell.borrow().iter().position(|i| i.asked_for(&q)))?;
-    Some(rect(index).map_or(0, |r| corner(q.message, &r)))
+    Some(rect(index).map_or(0, |r| corner_or_size(q.message, &r)))
 }
 
 /// Screen rectangle of an icon: its cell in the open overflow, its place on the
@@ -1222,8 +1223,8 @@ mod tests {
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 
-    /// The real Shell_NotifyIconGetRect against our answer: wire format, both
-    /// corners, negative coordinates, GUID icons, unknown icons.
+    /// The real Shell_NotifyIconGetRect against our answer: wire format,
+    /// corner and size, negative coordinates, GUID icons, unknown icons.
     #[test]
     fn windows_gets_icon_rect_from_us() {
         use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
@@ -1270,11 +1271,11 @@ mod tests {
     }
 
     #[test]
-    fn rect_corners() {
+    fn rect_answers() {
         assert_eq!(size_of::<IconRectQuery>(), 40);
-        let c = corner(1, &TEST_RECT_NEG);
+        let c = corner_or_size(1, &TEST_RECT_NEG);
         assert_eq!((c as u16 as i16, (c >> 16) as u16 as i16), (-220, -48));
-        assert_eq!(corner(2, &TEST_RECT), 1732 | (1080 << 16));
-        assert_eq!(corner(9, &TEST_RECT), 0);
+        assert_eq!(corner_or_size(2, &TEST_RECT), 32 | (40 << 16));
+        assert_eq!(corner_or_size(9, &TEST_RECT), 0);
     }
 }
