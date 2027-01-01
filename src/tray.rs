@@ -27,6 +27,7 @@ const TRAY_SIGNATURE: u32 = 0x3475_3423;
 const NIM_ADD: u32 = 0;
 const NIM_MODIFY: u32 = 1;
 const NIM_DELETE: u32 = 2;
+const NIM_SETFOCUS: u32 = 3;
 const NIM_SETVERSION: u32 = 4;
 const NIF_MESSAGE: u32 = 0x01;
 const NIF_ICON: u32 = 0x02;
@@ -34,12 +35,15 @@ const NIF_TIP: u32 = 0x04;
 const NIF_STATE: u32 = 0x08;
 const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
+const NIF_SHOWTIP: u32 = 0x80;
 const NIS_HIDDEN: u32 = 0x01;
 const NIN_SELECT: u32 = WM_USER;
 pub const NIN_BALLOONSHOW: u32 = WM_USER + 2;
 pub const NIN_BALLOONHIDE: u32 = WM_USER + 3;
 pub const NIN_BALLOONTIMEOUT: u32 = WM_USER + 4;
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
+const NIN_POPUPOPEN: u32 = WM_USER + 6;
+const NIN_POPUPCLOSE: u32 = WM_USER + 7;
 
 /// NOTIFYICONDATAW, wie die Shell es über Prozess- und Bitness-Grenzen
 /// transportiert: Handles sind immer 32 Bit breit.
@@ -78,6 +82,8 @@ pub struct TrayIcon {
     version: u32,
     pub icon: HICON,
     pub tip: String,
+    /// Wants our text tooltip even with version 4 (NIF_SHOWTIP).
+    show_tip: bool,
     hidden: bool,
     exe: Option<String>,
     /// In Windows' Einstellungen als "in der Taskleiste anzeigen" markiert.
@@ -266,6 +272,9 @@ impl TrayIcon {
         if nid.flags & NIF_TIP != 0 {
             self.tip = wstr(&nid.tip);
         }
+        if nid.flags & (NIF_TIP | NIF_SHOWTIP) != 0 {
+            self.show_tip = nid.flags & NIF_SHOWTIP != 0;
+        }
         if nid.flags & NIF_STATE != 0 && nid.state_mask & NIS_HIDDEN != 0 {
             self.hidden = nid.state & NIS_HIDDEN != 0;
         }
@@ -405,6 +414,7 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
                     version: 0,
                     icon: null_mut(),
                     tip: String::new(),
+                    show_tip: false,
                     hidden: false,
                 };
                 icon.apply(&nid);
@@ -427,7 +437,7 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
                 true
             }
             // NIM_SETFOCUS und Unbekanntes: bestätigen, sonst versuchen es manche Apps endlos.
-            (m, Some(_)) if m > NIM_SETVERSION || m == 3 => true,
+            (m, Some(_)) if m > NIM_SETVERSION || m == NIM_SETFOCUS => true,
             _ => false,
         };
         // Sprechblase: neuer Text, oder zurückgezogen (leerer Text, Icon weg).
@@ -454,6 +464,9 @@ pub unsafe fn handle_copydata(lp: LPARAM) -> Option<(LRESULT, TrayChange)> {
         let overflow_dirty = overflow_dirty || data.message == NIM_DELETE && pos.is_some();
         (ok, change, overflow_dirty, balloon)
     });
+    if data.message == NIM_SETFOCUS && ok {
+        give_focus_back(&nid);
+    }
     // Mit Explorer macht dieser aus Sprechblasen Benachrichtigungen
     // (`forward_to_explorer`), ohne ihn zeigt sie Lightbar.
     if crate::shellmode::active() {
@@ -558,6 +571,10 @@ pub unsafe fn forward_to_explorer(ours: HWND, wp: WPARAM, lp: LPARAM) {
         return;
     }
     let data = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize).to_vec();
+    // The focus goes to our bar, not to Explorer's hidden one.
+    if data.get(4..8) == Some(&NIM_SETFOCUS.to_ne_bytes()[..]) {
+        return;
+    }
     let queue = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<(isize, usize, usize, Vec<u8>)>();
         std::thread::spawn(move || unsafe {
@@ -681,6 +698,7 @@ pub fn tip(index: usize) -> String {
 pub enum Click {
     Left,
     Right,
+    Middle,
     Double,
     /// Enter/Leertaste auf dem Icon im Tastaturfokus.
     Key,
@@ -716,6 +734,7 @@ fn messages(kind: Click, version: u32, after_double: bool) -> Vec<u32> {
                 out.push(WM_CONTEXTMENU);
             }
         }
+        Click::Middle => out.extend([WM_MBUTTONDOWN, WM_MBUTTONUP]),
         // Ältere Apps (vor Version 3) kennen keine Tastatur-Meldungen: Klick nachbilden.
         Click::Key if v3 => out.push(NIN_KEYSELECT),
         Click::Key => out.extend([WM_LBUTTONDOWN, WM_LBUTTONUP]),
@@ -756,6 +775,7 @@ pub unsafe fn click(index: usize, kind: Click, anchor: POINT) {
     if callback == 0 {
         return;
     }
+    KEY_USED.with(|k| k.set(matches!(kind, Click::Key | Click::KeyMenu).then_some((owner, uid))));
     let mut pid = 0u32;
     GetWindowThreadProcessId(owner, &mut pid);
     // Die App darf ihr Menü/Fenster in den Vordergrund holen.
@@ -775,6 +795,102 @@ pub unsafe fn hover(index: usize, anchor: POINT) {
     }
     let (wp, lp) = encode(version, uid, anchor, WM_MOUSEMOVE);
     SendNotifyMessageW(owner, callback, wp, lp);
+}
+
+thread_local! {
+    /// Icon last used by keyboard: only then does NIM_SETFOCUS move the focus.
+    static KEY_USED: std::cell::Cell<Option<(HWND, u32)>> = const { std::cell::Cell::new(None) };
+    /// App that was told to open its own hover popup.
+    static POPUP: RefCell<Option<Popup>> = const { RefCell::new(None) };
+}
+
+/// NIM_SETFOCUS: the app is done (e.g. Esc in its menu) and returns the focus to
+/// the notification area. Ignored after a mouse click, and when a visible window
+/// is in front by now: that one keeps the focus.
+unsafe fn give_focus_back(nid: &NotifyIconData32) {
+    let Some(used) = KEY_USED.with(|k| k.get()) else { return };
+    let found = ICONS.with(|cell| cell.borrow().iter().enumerate().find(|(_, i)| i.matches(nid)).map(|(n, i)| (n, (i.owner, i.uid))));
+    let Some((index, _)) = found.filter(|f| f.1 == used) else { return };
+    KEY_USED.with(|k| k.set(None));
+    let fg = GetForegroundWindow();
+    if fg.is_null() || fg == used.0 || fg == crate::bar::hwnd() || IsWindowVisible(fg) == 0 {
+        // Posted: the app still waits for our answer.
+        PostMessageW(crate::bar::hwnd(), crate::bar::WM_BAR_TRAYFOCUS, index + 1, 0);
+    }
+}
+
+struct Popup {
+    owner: HWND,
+    uid: u32,
+    callback: u32,
+    version: u32,
+    anchor: POINT,
+    /// The app's visible windows before it was asked.
+    before: Vec<HWND>,
+}
+
+/// What to show when the mouse rests on an icon.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HoverTip {
+    /// Our text tooltip.
+    Text,
+    /// The app was asked for its own popup: call again after `POPUP_WAIT` ms.
+    Wait,
+    /// The app shows its own popup.
+    Own,
+}
+
+pub const POPUP_WAIT: u32 = 300;
+
+/// Version 4 icons without NIF_SHOWTIP draw their own popup (NIN_POPUPOPEN).
+/// Explorer on Windows 11 may show the text anyway, so many apps never noticed
+/// that they don't draw one: if no window of the app appears, show the text.
+pub unsafe fn hover_tip(index: usize, anchor: POINT) -> HoverTip {
+    let Some((owner, uid, callback, version)) = live(index) else { return HoverTip::Text };
+    let show_tip = ICONS.with(|cell| cell.borrow().get(index).is_none_or(|i| i.show_tip));
+    if version < 4 || show_tip || callback == 0 {
+        return HoverTip::Text;
+    }
+    let now = visible_windows(owner);
+    let asked = POPUP.with(|p| p.borrow().as_ref().filter(|p| p.owner == owner && p.uid == uid).map(|p| now.iter().any(|w| !p.before.contains(w))));
+    match asked {
+        Some(true) => return HoverTip::Own,
+        Some(false) => return HoverTip::Text,
+        None => {}
+    }
+    close_popup();
+    POPUP.with(|p| *p.borrow_mut() = Some(Popup { owner, uid, callback, version, anchor, before: now }));
+    let (wp, lp) = encode(version, uid, anchor, NIN_POPUPOPEN);
+    SendNotifyMessageW(owner, callback, wp, lp);
+    HoverTip::Wait
+}
+
+/// Mouse left the icon or it was clicked: the app closes its hover popup.
+pub unsafe fn close_popup() {
+    let Some(p) = POPUP.with(|p| p.borrow_mut().take()) else { return };
+    let (wp, lp) = encode(p.version, p.uid, p.anchor, NIN_POPUPCLOSE);
+    SendNotifyMessageW(p.owner, p.callback, wp, lp);
+}
+
+/// Visible top-level windows of the process that owns `owner`.
+unsafe fn visible_windows(owner: HWND) -> Vec<HWND> {
+    struct Search {
+        pid: u32,
+        found: Vec<HWND>,
+    }
+    unsafe extern "system" fn each(h: HWND, lp: LPARAM) -> BOOL {
+        let s = &mut *(lp as *mut Search);
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, &mut pid);
+        if pid == s.pid && IsWindowVisible(h) != 0 {
+            s.found.push(h);
+        }
+        1
+    }
+    let mut s = Search { pid: 0, found: Vec::new() };
+    GetWindowThreadProcessId(owner, &mut s.pid);
+    EnumWindows(Some(each), &mut s as *mut _ as LPARAM);
+    s.found
 }
 
 /// Alle Apps bitten, ihre Icons neu anzumelden (bei uns bzw. nach dem
@@ -956,7 +1072,14 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 o.cells.iter().find(|c| c.1 == index).map(|c| (c.0, index, o.dpi))
             });
             if let Some((r, index, dpi)) = hit {
-                crate::tooltip::show(&tip(index), rect_to_screen(hwnd, r), dpi);
+                let s = rect_to_screen(hwnd, r);
+                match hover_tip(index, POINT { x: (s.left + s.right) / 2, y: (s.top + s.bottom) / 2 }) {
+                    HoverTip::Text => crate::tooltip::show(&tip(index), s, dpi),
+                    HoverTip::Wait => {
+                        SetTimer(hwnd, TIMER_TIP, POPUP_WAIT, None);
+                    }
+                    HoverTip::Own => {}
+                }
             }
             0
         }
@@ -1000,7 +1123,7 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             InvalidateRect(hwnd, null(), 0);
             0
         }
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_LBUTTONDBLCLK => {
+        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_LBUTTONDBLCLK => {
             KillTimer(hwnd, TIMER_TIP);
             crate::tooltip::hide();
             let (x, y) = crate::util::xy(lp);
@@ -1010,6 +1133,7 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 ClientToScreen(hwnd, &mut pt);
                 let kind = match msg {
                     WM_RBUTTONUP => Click::Right,
+                    WM_MBUTTONUP => Click::Middle,
                     WM_LBUTTONDBLCLK => Click::Double,
                     _ => Click::Left,
                 };
@@ -1021,7 +1145,7 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                 // oder gleich nach dem Loslassen eines Doppelklicks.
                 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
                 match kind {
-                    Click::Right => {}
+                    Click::Right | Click::Middle => {}
                     Click::Double => {
                         PENDING_HIDE.with(|p| p.set(Some((GetForegroundWindow(), true))));
                         SetTimer(hwnd, TIMER_HIDE, GetDoubleClickTime(), None);
@@ -1169,6 +1293,7 @@ mod tests {
         assert_eq!(messages(Click::Left, 0, true), vec![WM_LBUTTONUP]);
         assert_eq!(messages(Click::Right, 4, false), vec![WM_RBUTTONDOWN, WM_RBUTTONUP, WM_CONTEXTMENU]);
         assert_eq!(messages(Click::Right, 0, false), vec![WM_RBUTTONDOWN, WM_RBUTTONUP]);
+        assert_eq!(messages(Click::Middle, 4, false), vec![WM_MBUTTONDOWN, WM_MBUTTONUP]);
     }
 
     #[test]
@@ -1215,18 +1340,81 @@ mod tests {
     const TEST_RECT_NEG: RECT = RECT { left: -220, top: -48, right: -188, bottom: -8 };
     const TEST_GUID: GUID = GUID { data1: 0x6b1f_0c52, data2: 0x11d4, data3: 0x4c7e, data4: [1, 2, 3, 4, 5, 6, 7, 8] };
 
+    const TEST_CALLBACK: u32 = WM_APP + 1;
+
+    thread_local! {
+        /// Callback messages the test icon received.
+        static GOT: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) };
+    }
+
     unsafe extern "system" fn test_tray_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == TEST_CALLBACK {
+            GOT.with(|g| g.borrow_mut().push(lp as u32 & 0xffff));
+            return 0;
+        }
         if msg == WM_COPYDATA {
+            if let Some((r, _)) = handle_copydata(lp) {
+                return r;
+            }
             let rect = |i: usize| Some(if i == 0 { TEST_RECT } else { TEST_RECT_NEG });
             return answer_rect_query(lp, rect).unwrap_or(0);
         }
         DefWindowProcW(hwnd, msg, wp, lp)
     }
 
-    /// The real Shell_NotifyIconGetRect against our answer: wire format,
-    /// corner and size, negative coordinates, GUID icons, unknown icons.
+    /// A version 4 icon added with the real Shell_NotifyIcon: hover popup,
+    /// middle click, and the focus request after keyboard use.
+    unsafe fn icon_messages(hwnd: HWND, class: &[u16], inst: HINSTANCE) {
+        use windows_sys::Win32::UI::Shell::{Shell_NotifyIconW, NOTIFYICONDATAW};
+        let got = || GOT.with(|g| std::mem::take(&mut *g.borrow_mut()));
+        let notify = |message: u32, flags: u32| {
+            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            assert_eq!(FindWindowW(class.as_ptr(), null()), hwnd);
+            let mut nid: NOTIFYICONDATAW = zeroed();
+            nid.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+            (nid.hWnd, nid.uID, nid.uFlags, nid.uCallbackMessage) = (hwnd, 21, flags, TEST_CALLBACK);
+            nid.szTip[0] = b'x' as u16;
+            nid.Anonymous.uVersion = 4;
+            Shell_NotifyIconW(message, &nid) != 0
+        };
+        let at = POINT { x: 10, y: 10 };
+        assert!(notify(NIM_ADD, NIF_MESSAGE | NIF_TIP) && notify(NIM_SETVERSION, 0));
+        // No popup appears: text tooltip.
+        assert_eq!((hover_tip(0, at), hover_tip(0, at)), (HoverTip::Wait, HoverTip::Text));
+        close_popup();
+        close_popup();
+        assert_eq!(got(), vec![NIN_POPUPOPEN, NIN_POPUPCLOSE]);
+        // The app opens a window of its own: no text.
+        assert_eq!(hover_tip(0, at), HoverTip::Wait);
+        let popup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w16("STATIC").as_ptr(), null(), WS_POPUP | WS_VISIBLE, 0, 0, 5, 5, null_mut(), null_mut(), inst, null());
+        assert_eq!(hover_tip(0, at), HoverTip::Own);
+        DestroyWindow(popup);
+        close_popup();
+        got();
+        // NIF_SHOWTIP: text at once, no popup message.
+        assert!(notify(NIM_MODIFY, NIF_TIP | NIF_SHOWTIP));
+        assert_eq!(hover_tip(0, at), HoverTip::Text);
+        assert!(got().is_empty());
+        click(0, Click::Middle, at);
+        assert_eq!(got(), vec![WM_MBUTTONDOWN, WM_MBUTTONUP]);
+        // The focus request counts once, and only after keyboard use.
+        click(0, Click::KeyMenu, at);
+        assert!(KEY_USED.with(|k| k.get()).is_some());
+        assert!(notify(NIM_SETFOCUS, 0));
+        assert!(KEY_USED.with(|k| k.get()).is_none());
+        click(0, Click::Key, at);
+        click(0, Click::Right, at);
+        assert!(KEY_USED.with(|k| k.get()).is_none());
+        assert!(notify(NIM_DELETE, 0));
+        got();
+    }
+
+    /// The real shell functions against our answers. One test, because Windows
+    /// talks to the topmost Shell_TrayWnd and tests run in parallel. For
+    /// Shell_NotifyIconGetRect: wire format, corner and size, negative
+    /// coordinates, GUID icons, unknown icons.
     #[test]
-    fn windows_gets_icon_rect_from_us() {
+    fn windows_talks_to_our_tray() {
         use windows_sys::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
         unsafe {
             let class = w16("Shell_TrayWnd");
@@ -1234,6 +1422,7 @@ mod tests {
             crate::util::register_class(inst, &class, Some(test_tray_proc), 0);
             let hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, null());
             assert!(!hwnd.is_null());
+            icon_messages(hwnd, &class, inst);
             let icon = |uid, guid| TrayIcon {
                 owner: hwnd,
                 uid,
@@ -1242,6 +1431,7 @@ mod tests {
                 version: 0,
                 icon: null_mut(),
                 tip: String::new(),
+                show_tip: false,
                 hidden: false,
                 exe: None,
                 promoted: true,

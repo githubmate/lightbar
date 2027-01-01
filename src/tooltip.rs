@@ -99,6 +99,8 @@ pub unsafe fn show(s: &str, anchor: RECT, dpi: u32) {
 }
 
 pub unsafe fn hide() {
+    // Whatever ends a tooltip also ends a tray app's own hover popup.
+    crate::tray::close_popup();
     let hwnd = HWND_TIP.load(Ordering::Relaxed);
     if !hwnd.is_null() && IsWindowVisible(hwnd) != 0 {
         ShowWindow(hwnd, SW_HIDE);

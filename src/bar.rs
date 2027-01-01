@@ -2292,6 +2292,17 @@ unsafe fn show_tip(hwnd: HWND) {
     if let Some((targets, icon)) = window_at(hover) {
         crate::preview::show(&targets, icon, anchor, hwnd, dpi);
     } else {
+        if let Hit::Tray(i) = hover {
+            let s = rect_to_screen(hwnd, r);
+            match tray::hover_tip(i, POINT { x: (s.left + s.right) / 2, y: (s.top + s.bottom) / 2 }) {
+                tray::HoverTip::Text => {}
+                tray::HoverTip::Own => return,
+                tray::HoverTip::Wait => {
+                    SetTimer(hwnd, TIMER_TIP, tray::POPUP_WAIT, None);
+                    return;
+                }
+            }
+        }
         crate::tooltip::show(&tip_text(hover), anchor, dpi);
     }
 }
@@ -3184,6 +3195,11 @@ unsafe fn focus_key(hwnd: HWND, vk: u16) -> bool {
     true
 }
 
+thread_local! {
+    /// `focus_return` at the time a tray icon was used by keyboard.
+    static TRAY_RETURN: std::cell::Cell<HWND> = const { std::cell::Cell::new(null_mut()) };
+}
+
 /// Taste auf einem fokussierten Tray-Icon an die App melden; `false`, wenn
 /// das Element kein Tray-Icon ist.
 unsafe fn tray_key(index: usize, vk: u16) -> bool {
@@ -3191,6 +3207,9 @@ unsafe fn tray_key(index: usize, vk: u16) -> bool {
     let Hit::Tray(i) = e.hit else { return false };
     let anchor = POINT { x: (e.rect.left + e.rect.right) / 2, y: (e.rect.top + e.rect.bottom) / 2 };
     let kind = if matches!(vk, VK_RETURN | VK_SPACE) { Click::Key } else { Click::KeyMenu };
+    // The app's menu takes the focus; if it hands it back, Esc still has to
+    // lead to the window that was active before.
+    TRAY_RETURN.with(|t| t.set(with(|s| s.focus_return).unwrap_or(null_mut())));
     tray::click(i, kind, anchor);
     true
 }
@@ -5783,9 +5802,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_BAR_TRAYFOCUS => {
             // Win+B: auf den Überlauf-Pfeil bzw. das erste Tray-Icon, sonst auf die Uhr.
+            // wParam = icon index + 1: an app gives the focus back to its icon.
             let els = ui_elements();
-            let first = els.iter().position(|e| matches!(e.hit, Hit::Chevron | Hit::Tray(_))).or_else(|| els.iter().position(|e| e.hit == Hit::Clock));
+            if wp > 0 {
+                autohide_wake();
+            }
+            let own = wp.checked_sub(1).and_then(|i| els.iter().position(|e| e.hit == Hit::Tray(i)));
+            let first = own.or_else(|| els.iter().position(|e| matches!(e.hit, Hit::Chevron | Hit::Tray(_)))).or_else(|| els.iter().position(|e| e.hit == Hit::Clock));
             ui_set_focus(first.unwrap_or(0));
+            if wp > 0 {
+                let back = TRAY_RETURN.with(|t| t.replace(null_mut()));
+                with(|s| s.focus_return = back);
+            }
             0
         }
         WM_BAR_AUTOHIDE => {
@@ -6287,10 +6315,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_MBUTTONUP => {
             // Mittelklick: neue Instanz, wie bei Windows.
             let (x, y) = xy(lp);
-            if let Hit::Task(i) = hit_at(hwnd, x, y) {
-                if let Some(g) = with(|s| s.groups.get(i).cloned()).flatten() {
-                    launch(&g);
+            match hit_at(hwnd, x, y) {
+                Hit::Task(i) => {
+                    if let Some(g) = with(|s| s.groups.get(i).cloned()).flatten() {
+                        launch(&g);
+                    }
                 }
+                Hit::Tray(i) => {
+                    KillTimer(hwnd, TIMER_TIP);
+                    crate::tooltip::hide();
+                    tray::hide_overflow();
+                    tray_click(hwnd, i, Click::Middle);
+                }
+                _ => {}
             }
             0
         }
