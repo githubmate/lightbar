@@ -345,8 +345,8 @@ unsafe fn track_spot(hwnd: HWND) {
 }
 
 unsafe fn spot_show() {
-    if let Some((target, bar, dpi)) = with(|s| (s.spot, s.bar, s.dpi)).filter(|s| !s.0.is_null()) {
-        crate::spotlight::show(target, bar, dpi);
+    if let Some((target, bar, icon, dpi)) = with(|s| (s.spot, s.bar, s.icon, s.dpi)).filter(|s| !s.0.is_null()) {
+        crate::spotlight::show(target, bar, icon, dpi);
     }
 }
 
