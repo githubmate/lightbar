@@ -163,7 +163,7 @@ unsafe fn paint_overlay(hwnd: HWND) {
                 "Bereich aufziehen, der als eigenes Fenster bleiben soll  ·  Esc bricht ab",
                 "Drag to select the area to keep as its own window  ·  Esc cancels"
             );
-            text(dc, hint, &c, font, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(dc, hint, &c, font, WHITE, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             DeleteObject(font as _);
         }
     }
@@ -290,8 +290,8 @@ unsafe fn create_crop(source: HWND, sel: RECT) {
     let (w, h) = (sel.right - sel.left, sel.bottom - sel.top);
     CROPS.with(|c| c.borrow_mut().push(Crop { hwnd, source, thumb, aspect: w as f64 / h as f64, topmost: true }));
 
-    // Dunkle Titelleiste, Symbol der Quelle, Eintrag fürs Systemmenü.
-    let dark: BOOL = 1;
+    // Titelleiste dunkel oder hell wie Lightbar, Symbol der Quelle, Eintrag fürs Systemmenü.
+    let dark = !pal().light as BOOL;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &dark as *const BOOL as _, size_of::<BOOL>() as u32);
     let icon = GetClassLongPtrW(source, GCLP_HICONSM);
     let icon = if icon != 0 { icon } else { GetClassLongPtrW(source, GCLP_HICON) };

@@ -53,6 +53,7 @@ mod storetasks;
 mod start;
 mod taskband;
 mod status;
+mod theme;
 mod toasts;
 mod tooltip;
 mod taskview;
@@ -76,28 +77,10 @@ use std::ptr::{null, null_mut};
 
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
-use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
-
-/// Kontextmenüs im dunklen Win11-Stil. Die Funktionen sind in uxtheme.dll nur
-/// per Ordinal exportiert (SetPreferredAppMode = 135, FlushMenuThemes = 136);
-/// Explorer, Notepad++ & Co. nutzen denselben Weg. Fehlen sie, bleibt es hell.
-unsafe fn dark_menus() {
-    let lib = LoadLibraryW(util::w16("uxtheme.dll").as_ptr());
-    if lib.is_null() {
-        return;
-    }
-    if let Some(f) = GetProcAddress(lib, 135usize as *const u8) {
-        let set_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
-        set_mode(2); // ForceDark
-    }
-    if let Some(f) = GetProcAddress(lib, 136usize as *const u8) {
-        let flush: unsafe extern "system" fn() = std::mem::transmute(f);
-        flush();
-    }
-}
 
 /// RegisterApplicationRestart (kernel32). Ohne Befehlszeile: normaler Start.
 unsafe fn register_restart() {
@@ -273,7 +256,7 @@ fn main() {
         let build = option_env!("GITHUB_SHA").map_or("lokal", |s| s.get(..7).unwrap_or(s));
         util::log(&format!("Start {} ({build}, auf Explorer gewartet: {} ms)", env!("CARGO_PKG_VERSION"), t0.elapsed().as_millis()));
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        dark_menus();
+        theme::menu_mode();
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Von einer abgestürzten Vorgängerin versteckte Fenster (eigene
         // virtuelle Desktops) wieder zeigen.

@@ -20,7 +20,6 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::Mutex;
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -422,9 +421,7 @@ unsafe fn create(inst: HINSTANCE) {
         log("Toasts: Fenster nicht anlegbar");
         return;
     }
-    let (round_pref, border): (u32, u32) = (2, BORDER);
-    DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    popup_frame(hwnd);
     HWND_POP.store(hwnd, Ordering::Relaxed);
 }
 
@@ -686,10 +683,10 @@ unsafe fn paint(hwnd: HWND) {
         (visible(&u), u.list, u.close_hot)
     });
     paint_buffered(hwnd, |dc, w, h| {
-        fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, PANEL);
+        fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().panel);
         if items.is_empty() {
             let r = RECT { left: px(dpi, 16), top: px(dpi, 12), right: w - px(dpi, 16), bottom: h };
-            text(dc, t!("Keine Benachrichtigungen", "No notifications"), &r, body, SUBTEXT, DT_LEFT | DT_TOP | DT_SINGLELINE);
+            text(dc, t!("Keine Benachrichtigungen", "No notifications"), &r, body, pal().subtext, DT_LEFT | DT_TOP | DT_SINGLELINE);
         }
         let close = close_rect(dpi, w);
         for (i, t) in items.iter().enumerate() {
@@ -700,19 +697,19 @@ unsafe fn paint(hwnd: HWND) {
             let head_r = if list { r } else { close.left - px(dpi, 4) };
             let when = time_label(t.arrived);
             let when_w = if when.is_empty() { 0 } else { text_width(dc, &when, small) + px(dpi, 8) };
-            text(dc, &t.app, &RECT { right: head_r - when_w, ..line(8, 16) }, small, DIM, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-            text(dc, &when, &RECT { right: head_r, ..line(8, 16) }, small, DIM, DT_RIGHT | DT_SINGLELINE);
-            text(dc, &t.title, &RECT { right: head_r, ..line(25, 20) }, bold, TEXT, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
-            text(dc, &t.body, &line(45, 30), body, SUBTEXT, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
+            text(dc, &t.app, &RECT { right: head_r - when_w, ..line(8, 16) }, small, pal().dim, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &when, &RECT { right: head_r, ..line(8, 16) }, small, pal().dim, DT_RIGHT | DT_SINGLELINE);
+            text(dc, &t.title, &RECT { right: head_r, ..line(25, 20) }, bold, pal().text, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(dc, &t.body, &line(45, 30), body, pal().subtext, DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
             if i + 1 < items.len() {
-                fill(dc, &RECT { left: l, top: top + px(dpi, ROW_H) - 1, right: r, bottom: top + px(dpi, ROW_H) }, BORDER);
+                fill(dc, &RECT { left: l, top: top + px(dpi, ROW_H) - 1, right: r, bottom: top + px(dpi, ROW_H) }, pal().border);
             }
         }
         if !list && !items.is_empty() {
             if close_hot {
-                round(dc, &close, rgb(196, 43, 28), px(dpi, 4));
+                round(dc, &close, CLOSE_RED, px(dpi, 4));
             }
-            text(dc, "\u{E8BB}", &close, icons, if close_hot { TEXT } else { SUBTEXT }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(dc, "\u{E8BB}", &close, icons, if close_hot { WHITE } else { pal().subtext }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     });
 }

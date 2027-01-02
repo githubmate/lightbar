@@ -1031,7 +1031,7 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
             let icons = overflow();
             let mono_on = crate::settings::get().mono_tray;
             paint_buffered(hwnd, |dc, w, h| {
-                fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
+                fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().bg);
                 OVERFLOW.with(|o| {
                     let mut o = o.borrow_mut();
                     let d = o.dpi;
@@ -1041,7 +1041,7 @@ unsafe extern "system" fn overflow_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LP
                         let (col, row) = ((n % COLS) as i32, (n / COLS) as i32);
                         let r = RECT { left: pad + col * c, top: pad + row * c, right: pad + (col + 1) * c, bottom: pad + (row + 1) * c };
                         if inside(&r, o.mouse.0, o.mouse.1) {
-                            round(dc, &r, HOVER, px(d, 6));
+                            round(dc, &r, pal().hover, px(d, 6));
                         }
                         let icon = if mono_on { mono(icon, is) } else { icon };
                         DrawIconEx(dc, r.left + (c - is) / 2, r.top + (c - is) / 2, icon, is, is, 0, null_mut(), DI_NORMAL);
@@ -1173,10 +1173,7 @@ pub unsafe fn create_overflow(inst: HINSTANCE) {
     register_class(inst, &class, Some(overflow_proc), CS_DBLCLKS);
     let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 0, 0, null_mut(), null_mut(), inst, std::ptr::null());
     crate::anim::make_opaque(hwnd);
-    let round_pref: u32 = 2;
-    let border = BORDER;
-    windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
-    windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    popup_frame(hwnd);
     HWND_OVERFLOW.store(hwnd, std::sync::atomic::Ordering::Relaxed);
 }
 

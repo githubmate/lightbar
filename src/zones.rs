@@ -529,11 +529,11 @@ unsafe fn paint(h: HWND, dc: HDC) {
     // Nur lesen, nie warten: der Takt hält die Sperre nie über Fensteraufrufe.
     let Ok(g) = DRAG.try_lock() else { return };
     let Some(d) = g.as_ref() else { return };
-    let accent = crate::util::accent();
-    let fill = CreateSolidBrush(0x00202020);
-    let on = CreateSolidBrush(accent);
-    let pen_off = CreatePen(PS_SOLID, 2, 0x00707070);
-    let pen_on = CreatePen(PS_SOLID, 2, 0x00FFFFFF);
+    let pal = crate::theme::pal();
+    let fill = CreateSolidBrush(pal.bg);
+    let on = CreateSolidBrush(pal.accent);
+    let pen_off = CreatePen(PS_SOLID, 2, pal.gray(0x70));
+    let pen_on = CreatePen(PS_SOLID, 2, pal.text);
     let font_px = (client.bottom - client.top) / 10;
     let font = CreateFontW(-font_px.clamp(16, 96), 0, 0, 0, 600, 0, 0, 0, 1, 0, 0, 5, 0, w16("Segoe UI").as_ptr());
     let old_font = SelectObject(dc, font as _);
@@ -544,7 +544,7 @@ unsafe fn paint(h: HWND, dc: HDC) {
         SelectObject(dc, (if sel { on } else { fill }) as _);
         SelectObject(dc, (if sel { pen_on } else { pen_off }) as _);
         RoundRect(dc, r.left, r.top, r.right, r.bottom, 12, 12);
-        SetTextColor(dc, if sel { 0x00000000 } else { 0x00D0D0D0 });
+        SetTextColor(dc, if sel { pal.on_accent } else { pal.gray(0xD0) });
         let mut tr = r;
         let label = w16(&(i + 1).to_string());
         DrawTextW(dc, label.as_ptr(), -1, &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);

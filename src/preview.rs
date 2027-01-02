@@ -405,29 +405,30 @@ unsafe fn paint(hwnd: HWND) {
     paint_buffered(hwnd, |dc, w, h| {
         with(|s| {
             let d = s.dpi;
-            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, rgb(44, 44, 44));
+            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().gray(44));
             let pad = px(d, PAD);
             for item in &s.items {
                 let hovering = inside(&item.cell, s.mouse.0, s.mouse.1);
                 if hovering && s.items.len() > 1 {
                     let c = RECT { left: item.cell.left + 2, top: item.cell.top + 2, right: item.cell.right - 2, bottom: item.cell.bottom - 2 };
-                    round(dc, &c, rgb(58, 58, 58), px(d, 6));
+                    round(dc, &c, pal().gray(58), px(d, 6));
                 }
                 let row = RECT { left: item.cell.left + pad, top: item.cell.top + pad, right: item.cell.right - pad, bottom: item.cell.top + pad + px(d, TITLE_H) };
                 let is = px(d, 16);
                 DrawIconEx(dc, row.left + px(d, 4), row.top + (row.bottom - row.top - is) / 2, s.icon, is, is, 0, null_mut(), DI_NORMAL);
                 let text_right = if hovering { item.close_rect.left - px(d, 4) } else { row.right };
                 let tr = RECT { left: row.left + px(d, 28), right: text_right, ..row };
-                text(dc, &item.title, &tr, s.font, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                text(dc, &item.title, &tr, s.font, pal().text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 if hovering {
-                    if inside(&item.close_rect, s.mouse.0, s.mouse.1) {
-                        round(dc, &item.close_rect, rgb(196, 43, 28), px(d, 4));
+                    let hot = inside(&item.close_rect, s.mouse.0, s.mouse.1);
+                    if hot {
+                        round(dc, &item.close_rect, CLOSE_RED, px(d, 4));
                     }
-                    text(dc, "\u{E8BB}", &item.close_rect, s.icons, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, "\u{E8BB}", &item.close_rect, s.icons, if hot { WHITE } else { pal().text }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 if item.placeholder {
                     // Minimiert oder ohne Inhalt: großes App-Icon statt Live-Bild.
-                    round(dc, &item.thumb_rect, rgb(36, 36, 36), px(d, 4));
+                    round(dc, &item.thumb_rect, pal().gray(36), px(d, 4));
                     let big = px(d, 48);
                     let r = item.thumb_rect;
                     DrawIconEx(dc, (r.left + r.right - big) / 2, (r.top + r.bottom - big) / 2, s.icon, big, big, 0, null_mut(), DI_NORMAL);
@@ -545,10 +546,7 @@ pub unsafe fn create(inst: HINSTANCE) {
         return;
     }
     crate::anim::make_opaque(hwnd);
-    let round_pref: u32 = 2;
-    let border = BORDER;
-    DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    popup_frame(hwnd);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             items: Vec::new(),

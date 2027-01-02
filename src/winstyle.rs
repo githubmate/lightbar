@@ -309,7 +309,8 @@ fn frames_custom(s: &crate::settings::Settings) -> bool {
 static APPLIED_ACCENT: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn accent_pair() -> u64 {
-    (crate::util::accent_base() as u64) << 32 | crate::util::accent() as u64
+    let (line, title) = crate::theme::frame_accents();
+    (line as u64) << 32 | title as u64
 }
 
 /// DWM-Werte (Ecken, Rahmen, Titelleiste, Titeltext) zu den Einstellungen (rein, testbar).
@@ -353,7 +354,8 @@ unsafe fn apply_frame(h: HWND, s: &crate::settings::Settings) {
     if !is_framed(h) || hung(h) {
         return;
     }
-    let v = frame_values(s.window_corners, s.window_border, s.title_bar, crate::util::accent_base(), crate::util::accent());
+    let (line, title) = crate::theme::frame_accents();
+    let v = frame_values(s.window_corners, s.window_border, s.title_bar, line, title);
     // Vor Windows 11 kennt DWM die Attribute nicht und lehnt ab – harmlos.
     for (attr, val) in [DWMWA_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR].into_iter().zip(v) {
         DwmSetWindowAttribute(h, attr, &val as *const u32 as *const _, 4);

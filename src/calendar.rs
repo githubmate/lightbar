@@ -11,7 +11,6 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -158,37 +157,37 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     let Some((normal, small, big, icons)) = st.fonts else { return };
     let d = st.dpi;
     st.hits.clear();
-    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
+    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().bg);
     let (ty, tm, td) = today();
     let pad = px(d, PAD);
 
     // Kopf: heutiges Datum groß
     let head = RECT { left: pad, top: px(d, 14), right: w - pad, bottom: px(d, 50) };
     let (day, month) = (day_names()[weekday(ty, tm, td) as usize], months()[(tm - 1) as usize]);
-    text(dc, &tf!("{day}, {td}. {month}", "{day}, {month} {td}"), &head, big, TEXT, LINE);
+    text(dc, &tf!("{day}, {td}. {month}", "{day}, {month} {td}"), &head, big, pal().text, LINE);
     let weeks = crate::settings::get().week_numbers;
     let first_day = crate::clockfmt::first_weekday();
     if weeks {
         let sub = RECT { left: pad, top: px(d, 50), right: w - pad, bottom: px(d, 74) };
-        text(dc, &tf!("Kalenderwoche {}", "Week {}", iso_week(ty, tm, td)), &sub, small, SUBTEXT, LINE);
+        text(dc, &tf!("Kalenderwoche {}", "Week {}", iso_week(ty, tm, td)), &sub, small, pal().subtext, LINE);
     }
-    fill(dc, &RECT { left: 0, top: px(d, HEAD - 6), right: w, bottom: px(d, HEAD - 5) }, BORDER);
+    fill(dc, &RECT { left: 0, top: px(d, HEAD - 6), right: w, bottom: px(d, HEAD - 5) }, pal().border);
 
     // Monatszeile mit Pfeilen
     let row = RECT { left: pad, top: px(d, HEAD), right: w - pad, bottom: px(d, HEAD + 36) };
     let title = RECT { right: row.right - px(d, 80), ..row };
     let is_now = st.year == ty && st.month == tm;
     if !is_now && inside(&title, st.mouse.0, st.mouse.1) {
-        round(dc, &title, HOVER, px(d, 6));
+        round(dc, &title, pal().hover, px(d, 6));
     }
-    text(dc, &format!("{} {}", months()[(st.month - 1) as usize], st.year), &RECT { left: title.left + px(d, 8), ..title }, normal, TEXT, LINE);
+    text(dc, &format!("{} {}", months()[(st.month - 1) as usize], st.year), &RECT { left: title.left + px(d, 8), ..title }, normal, pal().text, LINE);
     st.hits.push((title, Act::Today));
     for (i, (glyph, act)) in [("\u{E70E}", Act::Prev), ("\u{E70D}", Act::Next)].into_iter().enumerate() {
         let r = RECT { left: row.right - px(d, 76) + i as i32 * px(d, 40), top: row.top + px(d, 2), right: row.right - px(d, 40) + i as i32 * px(d, 40), bottom: row.bottom - px(d, 2) };
         if inside(&r, st.mouse.0, st.mouse.1) {
-            round(dc, &r, HOVER, px(d, 6));
+            round(dc, &r, pal().hover, px(d, 6));
         }
-        text(dc, glyph, &r, icons, TEXT, CENTER);
+        text(dc, glyph, &r, icons, pal().text, CENTER);
         st.hits.push((r, act));
     }
 
@@ -200,7 +199,7 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     for i in 0..7 {
         let name = days()[((i + first_day) % 7) as usize];
         let r = RECT { left: grid_left + i * cw, top: wd_top, right: grid_left + (i + 1) * cw, bottom: wd_top + px(d, 24) };
-        text(dc, name, &r, small, SUBTEXT, CENTER);
+        text(dc, name, &r, small, pal().subtext, CENTER);
     }
     let first = column(weekday(st.year, st.month, 1), first_day);
     let len = days_in_month(st.year, st.month);
@@ -214,7 +213,7 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
             // Erster Tag dieser Zeile → Kalenderwoche
             let row_start = month_start + (week * 7 - first) as i64;
             let kw = RECT { left: pad - px(d, 4), top: y0, right: grid_left, bottom: y0 + cell };
-            text(dc, &row_week(row_start).to_string(), &kw, small, DIM, CENTER);
+            text(dc, &row_week(row_start).to_string(), &kw, small, pal().dim, CENTER);
         }
         for col in 0..7 {
             let n = week * 7 + col - first + 1;
@@ -232,16 +231,16 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
             if is_today {
                 round(dc, &circle, accent(), size);
             } else if inside(&r, st.mouse.0, st.mouse.1) && current {
-                round(dc, &circle, HOVER, size);
+                round(dc, &circle, pal().hover, size);
             }
             let color = if is_today {
-                rgb(0, 0, 0)
+                pal().on_accent
             } else if !current {
-                DIM
+                pal().dim
             } else if (col + first_day) % 7 >= 5 {
-                SUBTEXT
+                pal().subtext
             } else {
-                TEXT
+                pal().text
             };
             text(dc, &day.to_string(), &r, normal, color, CENTER);
         }
@@ -249,8 +248,8 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
 
     // Fußleiste
     let foot = RECT { left: 0, top: h - px(d, FOOT), right: w, bottom: h };
-    fill(dc, &foot, PANEL);
-    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, BORDER);
+    fill(dc, &foot, pal().panel);
+    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, pal().border);
     let half = w / 2;
     for (i, (label, act)) in [(t!("Benachrichtigungen", "Notifications"), Act::Notifications), (t!("Datum & Uhrzeit", "Date & time"), Act::Settings)].into_iter().enumerate() {
         let r = RECT {
@@ -260,9 +259,9 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
             bottom: h - px(d, 10),
         };
         if inside(&r, st.mouse.0, st.mouse.1) {
-            round(dc, &r, HOVER, px(d, 6));
+            round(dc, &r, pal().hover, px(d, 6));
         }
-        text(dc, label, &r, small, TEXT, CENTER);
+        text(dc, label, &r, small, pal().text, CENTER);
         st.hits.push((r, act));
     }
 }
@@ -436,10 +435,7 @@ pub unsafe fn create(inst: HINSTANCE) {
         return;
     }
     crate::anim::make_opaque(hwnd);
-    let round_pref: u32 = 2;
-    let border = BORDER;
-    DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    popup_frame(hwnd);
     let (y, m, _) = today();
     STATE.with(|s| {
         *s.borrow_mut() = Some(State { dpi: 0, fonts: None, year: y, month: m, mouse: (-1, -1), tracking: false, hits: Vec::new() })
