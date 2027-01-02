@@ -156,7 +156,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             GetClientRect(hwnd, &mut rc);
             let t = THICK.get();
             fill(dc, &rc, accent());
-            fill(dc, &RECT { left: t, top: t, right: rc.right - t, bottom: rc.bottom - t }, BG);
+            fill(dc, &RECT { left: t, top: t, right: rc.right - t, bottom: rc.bottom - t }, pal().bg);
             EndPaint(hwnd, &ps);
             0
         }

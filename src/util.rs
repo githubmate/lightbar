@@ -10,70 +10,11 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
+pub use crate::theme::{accent, pal, popup_frame, CLOSE_RED, WHITE};
+
 pub const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     r as u32 | (g as u32) << 8 | (b as u32) << 16
 }
-pub const BG: COLORREF = rgb(32, 32, 32);
-pub const PANEL: COLORREF = rgb(36, 36, 36);
-pub const FIELD: COLORREF = rgb(28, 28, 28);
-pub const BORDER: COLORREF = rgb(50, 50, 50);
-pub const HOVER: COLORREF = rgb(48, 48, 48);
-pub const ACTIVE: COLORREF = rgb(56, 56, 56);
-const FALLBACK_ACCENT: COLORREF = rgb(118, 185, 237);
-const FALLBACK_ACCENT_BASE: COLORREF = rgb(0, 120, 212);
-static ACCENT_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
-static ACCENT_BASE_CACHE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
-
-/// Windows-Akzentfarbe in der Variante für dunkles Design (wie Windows sie
-/// auf dunklem Grund zeigt). Gecacht; `reload_accent` nach Farbwechsel.
-pub fn accent() -> COLORREF {
-    cached_accent(&ACCENT_CACHE, 1, FALLBACK_ACCENT)
-}
-
-/// Die in Windows gewählte Akzentfarbe selbst, ohne Aufhellung. Für dünne
-/// Linien: die helle Variante wirkt bei einem Pixel Breite fast weiß.
-pub fn accent_base() -> COLORREF {
-    cached_accent(&ACCENT_BASE_CACHE, 3, FALLBACK_ACCENT_BASE)
-}
-
-fn cached_accent(cache: &std::sync::atomic::AtomicU32, shade: usize, fallback: COLORREF) -> COLORREF {
-    let c = cache.load(std::sync::atomic::Ordering::Relaxed);
-    if c != u32::MAX {
-        return c;
-    }
-    let c = unsafe { read_accent(shade) }.unwrap_or(fallback);
-    cache.store(c, std::sync::atomic::Ordering::Relaxed);
-    c
-}
-
-pub fn reload_accent() {
-    ACCENT_CACHE.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-    ACCENT_BASE_CACHE.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// `AccentPalette` enthält 8 RGBA-Abstufungen der Akzentfarbe; Index 1 ist
-/// die helle Variante, die Windows im dunklen Design verwendet, Index 3 die
-/// gewählte Farbe.
-unsafe fn read_accent(shade: usize) -> Option<COLORREF> {
-    use windows_sys::Win32::System::Registry::*;
-    let mut buf = [0u8; 32];
-    let mut size = buf.len() as u32;
-    let ok = RegGetValueW(
-        HKEY_CURRENT_USER,
-        w16(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent").as_ptr(),
-        w16("AccentPalette").as_ptr(),
-        RRF_RT_REG_BINARY,
-        null_mut(),
-        buf.as_mut_ptr() as _,
-        &mut size,
-    );
-    let c = buf.get(shade * 4..shade * 4 + 4)?;
-    (ok == 0 && size as usize >= shade * 4 + 4).then(|| rgb(c[0], c[1], c[2]))
-}
-pub const DIM: COLORREF = rgb(140, 140, 140);
-pub const TEXT: COLORREF = rgb(255, 255, 255);
-pub const SUBTEXT: COLORREF = rgb(190, 190, 190);
-
 /// Lineare Mischung zweier Farben (t = 0 → a, t = 1 → b).
 pub fn mix(a: COLORREF, b: COLORREF, t: f32) -> COLORREF {
     let t = t.clamp(0.0, 1.0);

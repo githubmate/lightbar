@@ -82,14 +82,14 @@ unsafe extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_PAINT => {
             let dpi = GetDpiForWindow(h);
             paint_buffered(h, |dc, w, hh| {
-                fill(dc, &RECT { left: 0, top: 0, right: w, bottom: hh }, PANEL);
+                fill(dc, &RECT { left: 0, top: 0, right: w, bottom: hh }, pal().panel);
                 let (big, small) = (make_font(dpi, 14, FW_SEMIBOLD), make_font(dpi, 12, FW_NORMAL));
                 let flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
                 let r = RECT { left: px(dpi, PAD), top: px(dpi, 9), right: w - px(dpi, PAD), bottom: px(dpi, 33) };
                 NOTE.with(|t| {
                     let t = t.borrow();
-                    text(dc, &t.0, &r, big, crate::util::TEXT, flags);
-                    text(dc, &t.1, &RECT { top: r.bottom, bottom: hh - px(dpi, 9), ..r }, small, SUBTEXT, flags);
+                    text(dc, &t.0, &r, big, pal().text, flags);
+                    text(dc, &t.1, &RECT { top: r.bottom, bottom: hh - px(dpi, 9), ..r }, small, pal().subtext, flags);
                 });
                 DeleteObject(big);
                 DeleteObject(small);

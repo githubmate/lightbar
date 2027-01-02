@@ -222,6 +222,31 @@ impl WindowCorners {
     }
 }
 
+/// Farben der Leiste und ihrer Popups (`theme`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColorTheme {
+    /// Wie Windows' Taskleiste: hell/dunkel, Akzentfarbe, Kontrastdesign.
+    Windows,
+    /// Lightbars eigene Farben, unabhängig von Windows.
+    Dark,
+    Light,
+}
+
+impl ColorTheme {
+    pub const ALL: [ColorTheme; 3] = [ColorTheme::Windows, ColorTheme::Dark, ColorTheme::Light];
+
+    fn key(self) -> &'static str {
+        match self {
+            ColorTheme::Windows => "windows",
+            ColorTheme::Dark => "dark",
+            ColorTheme::Light => "light",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == s)
+    }
+}
+
 /// Rahmen- bzw. Titelleistenfarbe fremder App-Fenster (DWM, Windows 11).
 /// `None` gilt nur für den Rahmen (kein Rahmen), `Dark` nur für die Titelleiste.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -317,6 +342,7 @@ pub struct Settings {
     pub window_corners: WindowCorners,
     pub window_border: FrameColor,
     pub title_bar: FrameColor,
+    pub color_theme: ColorTheme,
     /// Nachtlicht der Schnelleinstellungen (warme Farben über die Gamma-Rampe).
     pub night_light: bool,
     /// Ordner für Snips (Win+Shift+S im Shell-Modus); leer = Windows'
@@ -351,7 +377,7 @@ pub const MAX_TRANSPARENCY: u8 = 70;
 
 // Usage-Anzeige standardmäßig aus: Sie liest lokale Logins und nutzt nicht
 // offiziell dokumentierte Schnittstellen – das soll man bewusst einschalten.
-const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, night_light: false, snip_folder: String::new(), snip_editor: SnipEditor::Paint, store_apps: true, command_center: true, command_history: true, activity: false, activity_paused: false, activity_titles: true, activity_days: 14, context_bar: true, context_dev: true, context_media: true, context_calls: true, context_workflows: true, context_drag: true };
+const DEFAULTS: Settings = Settings { mono_tray: false, clock_seconds: false, show_usage: false, usage_claude: true, usage_codex: true, start_logo: StartLogo::Orb, presentation: false, start_avatar: true, language: crate::i18n::LangSetting::Auto, input_lang: true, taskbar_search: false, week_numbers: false, bar_size: BarSize::Auto, clock_display: ClockDisplay::DateTime, clock_format: String::new(), bar_font: BarFont::SegoeVariable, clock_bold: false, battery_percent: true, bar_transparency: 0, bg_enabled: true, bg_random: true, bg_category: None, bg_palette: None, bg_complexity: crate::genbg::generator::Complexity::Medium, bg_animate: false, bg_low_memory: false, bg_reduced_motion: false, bar_edge: BarEdge::Auto, font_scale: 100, fullscreen_all: false, window_corners: WindowCorners::Default, window_border: FrameColor::Default, title_bar: FrameColor::Default, color_theme: ColorTheme::Windows, night_light: false, snip_folder: String::new(), snip_editor: SnipEditor::Paint, store_apps: true, command_center: true, command_history: true, activity: false, activity_paused: false, activity_titles: true, activity_days: 14, context_bar: true, context_dev: true, context_media: true, context_calls: true, context_workflows: true, context_drag: true };
 
 static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
 /// Zeilen aus settings.txt, die diese Version nicht kennt. Beim Speichern
@@ -399,6 +425,7 @@ const KNOWN: &[&str] = &[
     "window_corners",
     "window_border",
     "title_bar",
+    "color_theme",
     "night_light",
     "snip_folder",
     "snip_editor",
@@ -472,6 +499,7 @@ fn parse(text: &str) -> (Settings, Vec<String>) {
             "window_corners" => s.window_corners = WindowCorners::parse(v).unwrap_or(s.window_corners),
             "window_border" => s.window_border = FrameColor::parse(v).filter(|c| FrameColor::BORDER.contains(c)).unwrap_or(s.window_border),
             "title_bar" => s.title_bar = FrameColor::parse(v).filter(|c| FrameColor::TITLE.contains(c)).unwrap_or(s.title_bar),
+            "color_theme" => s.color_theme = ColorTheme::parse(v).unwrap_or(s.color_theme),
             "taskbar_search" => s.taskbar_search = on,
             "week_numbers" => s.week_numbers = on,
             "bar_size" => s.bar_size = BarSize::parse(v).unwrap_or(s.bar_size),
@@ -515,7 +543,7 @@ pub fn parse_text(text: &str) -> Settings {
 fn serialize(s: &Settings, extra: &[String]) -> String {
     let b = |v: bool| if v { "1" } else { "0" };
     let mut text = format!(
-        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\nnight_light={}\nsnip_folder={}\nsnip_editor={}\nstore_apps={}\ncommand_center={}\ncommand_history={}\nactivity={}\nactivity_paused={}\nactivity_titles={}\nactivity_days={}\ncontext_bar={}\ncontext_dev={}\ncontext_media={}\ncontext_calls={}\ncontext_workflows={}\ncontext_drag={}\n",
+        "mono_tray={}\nclock_seconds={}\nshow_usage={}\nusage_claude={}\nusage_codex={}\nstart_logo={}\npresentation={}\nstart_avatar={}\nlanguage={}\ninput_lang={}\ntaskbar_search={}\nweek_numbers={}\nbar_size={}\nclock_display={}\nclock_format={}\nbar_font={}\nclock_bold={}\nbattery_percent={}\nbar_transparency={}\nbg_enabled={}\nbg_random={}\nbg_category={}\nbg_palette={}\nbg_complexity={}\nbg_animate={}\nbg_low_memory={}\nbg_reduced_motion={}\nbar_edge={}\nfont_scale={}\nfullscreen_all={}\nwindow_corners={}\nwindow_border={}\ntitle_bar={}\ncolor_theme={}\nnight_light={}\nsnip_folder={}\nsnip_editor={}\nstore_apps={}\ncommand_center={}\ncommand_history={}\nactivity={}\nactivity_paused={}\nactivity_titles={}\nactivity_days={}\ncontext_bar={}\ncontext_dev={}\ncontext_media={}\ncontext_calls={}\ncontext_workflows={}\ncontext_drag={}\n",
         b(s.mono_tray),
         b(s.clock_seconds),
         b(s.show_usage),
@@ -550,6 +578,7 @@ fn serialize(s: &Settings, extra: &[String]) -> String {
         s.window_corners.key(),
         s.window_border.key(),
         s.title_bar.key(),
+        s.color_theme.key(),
         b(s.night_light),
         s.snip_folder.replace(['\r', '\n'], ""),
         s.snip_editor.key(),
@@ -802,6 +831,17 @@ mod tests {
         assert_eq!((d.font_scale, d.window_border, d.title_bar, d.bar_edge), (150, FrameColor::Default, FrameColor::Default, BarEdge::Auto));
         assert_eq!(parse("font_scale=104%\n").0.font_scale, 100);
         assert_eq!(parse("").0.font_scale, 100);
+    }
+
+    #[test]
+    fn color_theme_follows_windows_unless_chosen() {
+        assert_eq!(parse("").0.color_theme, ColorTheme::Windows);
+        assert_eq!(parse("color_theme=pink\n").0.color_theme, ColorTheme::Windows);
+        for c in ColorTheme::ALL {
+            let (s, extra) = parse(&format!("color_theme={}\n", c.key()));
+            assert!(s.color_theme == c && extra.is_empty());
+            assert_eq!(parse(&serialize(&s, &[])).0.color_theme, c);
+        }
     }
 
     #[test]

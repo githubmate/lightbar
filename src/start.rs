@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -848,13 +847,13 @@ unsafe fn pill(st: &mut State, dc: HDC, f: &Fonts, label: &str, glyph: &str, gly
     let tw = text_width(dc, label, f.small);
     let r = RECT { left: right - tw - px(d, 40), top, right, bottom: top + px(d, 28) };
     let hov = inside(&r, st.mouse.0, st.mouse.1);
-    round(dc, &r, if hov { ACTIVE } else { HOVER }, px(d, 8));
+    round(dc, &r, if hov { pal().active } else { pal().hover }, px(d, 8));
     if glyph_left {
-        text(dc, glyph, &RECT { left: r.left + px(d, 10), ..r }, f.icons_small, TEXT, LINE);
-        text(dc, label, &RECT { left: r.left + px(d, 28), ..r }, f.small, TEXT, LINE);
+        text(dc, glyph, &RECT { left: r.left + px(d, 10), ..r }, f.icons_small, pal().text, LINE);
+        text(dc, label, &RECT { left: r.left + px(d, 28), ..r }, f.small, pal().text, LINE);
     } else {
-        text(dc, label, &RECT { left: r.left + px(d, 12), ..r }, f.small, TEXT, LINE);
-        text(dc, glyph, &RECT { right: r.right - px(d, 10), ..r }, f.icons_small, TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        text(dc, label, &RECT { left: r.left + px(d, 12), ..r }, f.small, pal().text, LINE);
+        text(dc, glyph, &RECT { right: r.right - px(d, 10), ..r }, f.icons_small, pal().text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     }
     if matches!(act, Act::ShowAll) || (matches!(act, Act::ShowHome) && st.view == View::All) {
         st.nodes.push((Focus::Pill, r));
@@ -922,7 +921,7 @@ unsafe fn draw_list(st: &mut State, dc: HDC, f: &Fonts, rows: &[Row], area: RECT
                 let h = px(d, HEAD_H);
                 if y + h > area.top && y < area.bottom {
                     let r = RECT { left: area.left + px(d, PAD + 12), top: y, right: area.right - px(d, PAD), bottom: y + h };
-                    text(dc, t, &r, f.bold, TEXT, LINE);
+                    text(dc, t, &r, f.bold, pal().text, LINE);
                 }
                 y += h;
             }
@@ -932,24 +931,24 @@ unsafe fn draw_list(st: &mut State, dc: HDC, f: &Fonts, rows: &[Row], area: RECT
                     let r = RECT { left: area.left + px(d, PAD), top: y, right: area.right - px(d, PAD), bottom: y + h };
                     let vis = RECT { top: r.top.max(area.top), bottom: r.bottom.min(area.bottom), ..r };
                     if sel == Some(item) {
-                        round(dc, &r, ACTIVE, px(d, 6));
+                        round(dc, &r, pal().active, px(d, 6));
                     } else if inside(&vis, st.mouse.0, st.mouse.1) {
-                        round(dc, &r, HOVER, px(d, 6));
+                        round(dc, &r, pal().hover, px(d, 6));
                     }
                     let is = px(d, 24);
                     draw_icon(st, dc, f, e, r.left + px(d, 12), r.top + (h - is) / 2, is);
                     let label_w = if e.kind.is_empty() { 0 } else { text_width(dc, e.kind, f.small) + px(d, 16) };
                     let tr = RECT { left: r.left + px(d, 48), right: r.right - label_w - px(d, 8), ..r };
                     if e.sub.is_empty() {
-                        text(dc, &e.title, &tr, f.normal, TEXT, LINE);
+                        text(dc, &e.title, &tr, f.normal, pal().text, LINE);
                     } else {
                         let mid = (r.top + r.bottom) / 2;
-                        text(dc, &e.title, &RECT { bottom: mid + px(d, 2), ..tr }, f.normal, TEXT, LINE);
-                        text(dc, &e.sub, &RECT { top: mid, ..tr }, f.small, SUBTEXT, LINE);
+                        text(dc, &e.title, &RECT { bottom: mid + px(d, 2), ..tr }, f.normal, pal().text, LINE);
+                        text(dc, &e.sub, &RECT { top: mid, ..tr }, f.small, pal().subtext, LINE);
                     }
                     if !e.kind.is_empty() {
                         let kr = RECT { right: r.right - px(d, 12), ..r };
-                        text(dc, e.kind, &kr, f.small, SUBTEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                        text(dc, e.kind, &kr, f.small, pal().subtext, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                     }
                     st.hits.push((vis, Act::Open(e.target.clone())));
                     st.nodes.push((node(item), vis));
@@ -967,7 +966,7 @@ unsafe fn draw_list(st: &mut State, dc: HDC, f: &Fonts, rows: &[Row], area: RECT
 unsafe fn draw_home(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bottom: i32) {
     let d = st.dpi;
     let head = RECT { left: px(d, PAD + 12), top, right: w / 2, bottom: top + px(d, 28) };
-    text(dc, t!("Angeheftet", "Pinned"), &head, f.bold, TEXT, LINE);
+    text(dc, t!("Angeheftet", "Pinned"), &head, f.bold, pal().text, LINE);
     pill(st, dc, f, t!("Alle Apps", "All apps"), "\u{E76C}", false, w - px(d, PAD), top, Act::ShowAll);
 
     let grid_top = top + px(d, 40);
@@ -983,7 +982,7 @@ unsafe fn draw_home(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bottom
             bottom: grid_top + (r + 1) * cell_h,
         };
         if inside(&cell, st.mouse.0, st.mouse.1) {
-            round(dc, &cell, HOVER, px(d, 6));
+            round(dc, &cell, pal().hover, px(d, 6));
         }
         let e = Entry {
             title: st.apps[i].name.clone(),
@@ -995,7 +994,7 @@ unsafe fn draw_home(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bottom
         let is = px(d, 32);
         draw_icon(st, dc, f, &e, cell.left + (cell_w - is) / 2, cell.top + px(d, 14), is);
         let tr = RECT { left: cell.left + px(d, 4), top: cell.top + px(d, 52), right: cell.right - px(d, 4), bottom: cell.bottom - px(d, 6) };
-        text(dc, &e.title, &tr, f.small, TEXT, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        text(dc, &e.title, &tr, f.small, pal().text, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         st.hits.push((cell, Act::Open(e.target)));
         st.nodes.push((Focus::Pinned(n), cell));
     }
@@ -1005,7 +1004,7 @@ unsafe fn draw_home(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bottom
     if rec_top + px(d, 40) >= bottom {
         return;
     }
-    text(dc, t!("Empfohlen", "Recommended"), &RECT { left: px(d, PAD + 12), top: rec_top, right: w, bottom: rec_top + px(d, 28) }, f.bold, TEXT, LINE);
+    text(dc, t!("Empfohlen", "Recommended"), &RECT { left: px(d, PAD + 12), top: rec_top, right: w, bottom: rec_top + px(d, 28) }, f.bold, pal().text, LINE);
     let item_top = rec_top + px(d, 40);
     let col_w = (w - 2 * px(d, PAD)) / 2;
     let row_h = px(d, 56);
@@ -1020,14 +1019,14 @@ unsafe fn draw_home(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bottom
             bottom: item_top + (r + 1) * row_h - px(d, 4),
         };
         if inside(&cell, st.mouse.0, st.mouse.1) {
-            round(dc, &cell, HOVER, px(d, 6));
+            round(dc, &cell, pal().hover, px(d, 6));
         }
         let is = px(d, 32);
         draw_icon(st, dc, f, e, cell.left + px(d, 12), cell.top + (cell.bottom - cell.top - is) / 2, is);
         let tr = RECT { left: cell.left + px(d, 56), right: cell.right - px(d, 8), ..cell };
         let mid = (cell.top + cell.bottom) / 2;
-        text(dc, &e.title, &RECT { bottom: mid + px(d, 1), ..tr }, f.normal, TEXT, LINE);
-        text(dc, &e.sub, &RECT { top: mid + px(d, 1), ..tr }, f.small, SUBTEXT, LINE);
+        text(dc, &e.title, &RECT { bottom: mid + px(d, 1), ..tr }, f.normal, pal().text, LINE);
+        text(dc, &e.sub, &RECT { top: mid + px(d, 1), ..tr }, f.small, pal().subtext, LINE);
         st.hits.push((cell, Act::Open(e.target.clone())));
         st.nodes.push((Focus::Rec(n), cell));
     }
@@ -1039,10 +1038,10 @@ unsafe fn draw_focus(dc: HDC, r: &RECT, dpi: u32) {
     let w = px(dpi, 2).max(2);
     for k in 0..w {
         let rr = RECT { left: r.left + k, top: r.top + k, right: r.right - k, bottom: r.bottom - k };
-        outline(dc, &rr, TEXT, radius);
+        outline(dc, &rr, pal().text, radius);
     }
     let inner = RECT { left: r.left + w, top: r.top + w, right: r.right - w, bottom: r.bottom - w };
-    outline(dc, &inner, BG, radius);
+    outline(dc, &inner, pal().bg, radius);
 }
 
 unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
@@ -1050,13 +1049,13 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     let d = st.dpi;
     st.hits.clear();
     st.nodes.clear();
-    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
+    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().bg);
 
     // Suchfeld
     let field = RECT { left: px(d, PAD), top: px(d, 24), right: w - px(d, PAD), bottom: px(d, 24 + 36) };
     st.nodes.push((Focus::Search, field));
-    round(dc, &field, FIELD, px(d, 36));
-    outline(dc, &field, BORDER, px(d, 36));
+    round(dc, &field, pal().field, px(d, 36));
+    outline(dc, &field, pal().border, px(d, 36));
     // Win11 markiert das fokussierte Feld mit einer Akzentlinie unten.
     // Nur solange das Feld den Tastaturfokus hat (wie Akzentlinie und Schreibmarke).
     let field_focused = matches!(st.focus, Focus::Search | Focus::Result(_)) || st.view == View::Answer;
@@ -1066,7 +1065,7 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     // Im Chat ist das Feld die Eingabe für Folgefragen.
     let chat = chat_input(st);
     let glyph = if chat { "\u{E8BD}" } else { "\u{E721}" };
-    text(dc, glyph, &RECT { left: field.left + px(d, 16), ..field }, f.icons, SUBTEXT, LINE);
+    text(dc, glyph, &RECT { left: field.left + px(d, 16), ..field }, f.icons, pal().subtext, LINE);
     let tx = field.left + px(d, 46);
     let tr = RECT { left: tx, right: field.right - px(d, 16), ..field };
     let shown = if chat { st.input.clone() } else { st.query.clone() };
@@ -1078,20 +1077,20 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
         } else {
             t!("Nach Apps, Einstellungen und Dateien suchen", "Search for apps, settings and files")
         };
-        text(dc, hint, &tr, f.normal, DIM, LINE);
+        text(dc, hint, &tr, f.normal, pal().dim, LINE);
     } else {
         if st.select_all {
             // Markierung wie in einem Textfeld hinter dem Text.
             let sw = text_width(dc, &shown, f.normal).min(tr.right - tx);
-            fill(dc, &RECT { left: tx - px(d, 1), top: field.top + px(d, 9), right: tx + sw + px(d, 1), bottom: field.bottom - px(d, 9) }, mix(FIELD, accent(), 0.55));
+            fill(dc, &RECT { left: tx - px(d, 1), top: field.top + px(d, 9), right: tx + sw + px(d, 1), bottom: field.bottom - px(d, 9) }, mix(pal().field, accent(), 0.55));
         }
         // Lange Folgefragen: das Ende bleibt sichtbar (dort wird getippt).
         let flags = if chat && text_width(dc, &shown, f.normal) > tr.right - tx { DT_RIGHT | DT_VCENTER | DT_SINGLELINE } else { LINE };
-        text(dc, &shown, &tr, f.normal, TEXT, flags);
+        text(dc, &shown, &tr, f.normal, pal().text, flags);
     }
     let cx = (tx + text_width(dc, &shown, f.normal)).min(tr.right);
     if field_focused {
-        fill(dc, &RECT { left: cx, top: field.top + px(d, 10), right: cx + px(d, 1).max(1), bottom: field.bottom - px(d, 10) }, TEXT);
+        fill(dc, &RECT { left: cx, top: field.top + px(d, 10), right: cx + px(d, 1).max(1), bottom: field.bottom - px(d, 10) }, pal().text);
     }
 
     let body_top = px(d, 80);
@@ -1105,7 +1104,7 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     } else if st.view == View::Answer {
         draw_answer(st, dc, &f, w, body_top, body_bottom - px(d, 8));
     } else if st.view == View::All {
-        text(dc, t!("Alle Apps", "All apps"), &RECT { left: px(d, PAD + 12), top: body_top, right: w / 2, bottom: body_top + px(d, 28) }, f.bold, TEXT, LINE);
+        text(dc, t!("Alle Apps", "All apps"), &RECT { left: px(d, PAD + 12), top: body_top, right: w / 2, bottom: body_top + px(d, 28) }, f.bold, pal().text, LINE);
         pill(st, dc, &f, t!("Zurück", "Back"), "\u{E76B}", true, w - px(d, PAD), body_top, Act::ShowHome);
         let rows = std::mem::take(&mut st.all_rows);
         let area = RECT { left: 0, top: body_top + px(d, 40), right: w, bottom: body_bottom - px(d, 8) };
@@ -1117,32 +1116,32 @@ unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
 
     // Fußleiste: Nutzer + Ein/Aus
     let foot = RECT { left: 0, top: body_bottom, right: w, bottom: h };
-    fill(dc, &foot, PANEL);
-    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, BORDER);
+    fill(dc, &foot, pal().panel);
+    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, pal().border);
     let user = if crate::settings::get().presentation { t!("Benutzer", "User").to_string() } else { std::env::var("USERNAME").unwrap_or_default() };
     let av = px(d, 32);
     let ar = RECT { left: px(d, PAD + 16), top: foot.top + (px(d, FOOT) - av) / 2, right: px(d, PAD + 16) + av, bottom: foot.top + (px(d, FOOT) + av) / 2 };
     let account = RECT { left: px(d, PAD), top: foot.top + px(d, 12), right: ar.right + px(d, 24) + text_width(dc, &user, f.normal), bottom: h - px(d, 12) };
     if inside(&account, st.mouse.0, st.mouse.1) {
-        round(dc, &account, HOVER, px(d, 6));
+        round(dc, &account, pal().hover, px(d, 6));
     }
     st.hits.push((account, Act::Account));
     st.nodes.push((Focus::Account, account));
     let s = crate::settings::get();
     let picture = if s.start_avatar && !s.presentation { avatar(st, av) } else { null_mut() };
     if picture.is_null() {
-        round(dc, &ar, ACTIVE, av);
+        round(dc, &ar, pal().active, av);
         let initial: String = user.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-        text(dc, &initial, &ar, f.bold, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(dc, &initial, &ar, f.bold, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else {
         draw_alpha(dc, picture, ar.left, ar.top, av);
     }
-    text(dc, &user, &RECT { left: ar.right + px(d, 12), right: w / 2, ..foot }, f.normal, TEXT, LINE);
+    text(dc, &user, &RECT { left: ar.right + px(d, 12), right: w / 2, ..foot }, f.normal, pal().text, LINE);
     let pb = RECT { left: w - px(d, PAD + 40), top: foot.top + px(d, 12), right: w - px(d, PAD), bottom: h - px(d, 12) };
     if inside(&pb, st.mouse.0, st.mouse.1) {
-        round(dc, &pb, HOVER, px(d, 6));
+        round(dc, &pb, pal().hover, px(d, 6));
     }
-    text(dc, "\u{E7E8}", &pb, f.icons, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    text(dc, "\u{E7E8}", &pb, f.icons, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     st.hits.push((pb, Act::Power));
     st.nodes.push((Focus::Power, pb));
     if st.kb && st.focus != Focus::Search {
@@ -1604,7 +1603,7 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
     let d = st.dpi;
     let has_turns = crate::ai::has_turns();
     let head = RECT { left: px(d, PAD + 12), top, right: w / 2, bottom: top + px(d, 28) };
-    text(dc, t!("KI-Chat", "AI chat"), &head, f.bold, TEXT, LINE);
+    text(dc, t!("KI-Chat", "AI chat"), &head, f.bold, pal().text, LINE);
     let left = pill(st, dc, f, t!("Zurück", "Back"), "\u{E76B}", true, w - px(d, PAD), top, Act::ShowHome);
     if has_turns {
         pill(st, dc, f, t!("Neuer Chat", "New chat"), "\u{E710}", true, left - px(d, 8), top, Act::NewChat);
@@ -1616,7 +1615,7 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
         st.max_scroll = 0;
         st.scroll = 0;
         let r = RECT { bottom: area.top + px(d, 60), ..area };
-        text(dc, t!("Stell oben im Feld eine Frage – Folgefragen kennen den bisherigen Verlauf.", "Ask a question in the field above – follow-ups know the conversation so far."), &r, f.normal, SUBTEXT, DT_CENTER | DT_WORDBREAK);
+        text(dc, t!("Stell oben im Feld eine Frage – Folgefragen kennen den bisherigen Verlauf.", "Ask a question in the field above – follow-ups know the conversation so far."), &r, f.normal, pal().subtext, DT_CENTER | DT_WORDBREAK);
         return;
     }
 
@@ -1662,7 +1661,7 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
 
     let saved = SaveDC(dc);
     IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
-    let panel = mix(BG, TEXT, 0.07);
+    let panel = mix(pal().bg, pal().text, 0.07);
     for item in &layout.items {
         let at = |r: &RECT| RECT { left: r.left + ox, top: r.top + oy, right: r.right + ox, bottom: r.bottom + oy };
         let r = match item {
@@ -1673,13 +1672,13 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
             continue;
         }
         match item {
-            Item::Bubble(_) => round(dc, &r, mix(BG, accent(), 0.28), px(d, 16)),
+            Item::Bubble(_) => round(dc, &r, mix(pal().bg, accent(), 0.28), px(d, 16)),
             Item::CodePanel(_) => {
                 round(dc, &r, panel, px(d, 8));
-                outline(dc, &r, BORDER, px(d, 8));
+                outline(dc, &r, pal().border, px(d, 8));
             }
-            Item::Rule(_) => fill(dc, &r, if r.bottom - r.top > 1 { mix(BG, TEXT, 0.3) } else { BORDER }),
-            Item::Marker { text: t, .. } => text(dc, t, &r, f.normal, SUBTEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE),
+            Item::Rule(_) => fill(dc, &r, if r.bottom - r.top > 1 { mix(pal().bg, pal().text, 0.3) } else { pal().border }),
+            Item::Marker { text: t, .. } => text(dc, t, &r, f.normal, pal().subtext, DT_RIGHT | DT_VCENTER | DT_SINGLELINE),
             Item::Run(run) => {
                 let m_font = match run.font {
                     crate::chat::Font::Normal => f.normal,
@@ -1690,12 +1689,12 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
                 };
                 if run.code {
                     let bg = RECT { left: r.left - px(d, 4), top: r.top + lead / 2 - px(d, 1), right: r.right + px(d, 4), bottom: r.bottom - lead / 2 + px(d, 1) };
-                    round(dc, &bg, mix(BG, TEXT, 0.12), px(d, 4));
+                    round(dc, &bg, mix(pal().bg, pal().text, 0.12), px(d, 4));
                 }
                 let color = match &run.ink {
-                    Ink::Text => TEXT,
-                    Ink::Sub => SUBTEXT,
-                    Ink::Error => rgb(255, 153, 164),
+                    Ink::Text => pal().text,
+                    Ink::Sub => pal().subtext,
+                    Ink::Error => pal().error(),
                     Ink::Link(_) => accent(),
                 };
                 text(dc, &run.text, &r, m_font, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
@@ -1712,14 +1711,14 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
                 let vis = clip(&r, &area);
                 let done = copied == Some(hash_of(t));
                 if inside(&vis, st.mouse.0, st.mouse.1) {
-                    round(dc, &r, if *label { HOVER } else { ACTIVE }, px(d, 6));
+                    round(dc, &r, if *label { pal().hover } else { pal().active }, px(d, 6));
                 }
                 let glyph = if done { "\u{E73E}" } else { "\u{E8C8}" };
                 if *label {
-                    text(dc, glyph, &RECT { left: r.left + px(d, 8), ..r }, f.icons_small, SUBTEXT, LINE);
-                    text(dc, if done { t!("Kopiert", "Copied") } else { t!("Kopieren", "Copy") }, &RECT { left: r.left + px(d, 26), ..r }, f.small, SUBTEXT, LINE);
+                    text(dc, glyph, &RECT { left: r.left + px(d, 8), ..r }, f.icons_small, pal().subtext, LINE);
+                    text(dc, if done { t!("Kopiert", "Copied") } else { t!("Kopieren", "Copy") }, &RECT { left: r.left + px(d, 26), ..r }, f.small, pal().subtext, LINE);
                 } else {
-                    text(dc, glyph, &r, f.icons_small, SUBTEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, glyph, &r, f.icons_small, pal().subtext, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 st.hits.push((vis, Act::CopyText(t.clone())));
             }
@@ -1733,7 +1732,7 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
         let th = (view_h * view_h / content).max(px(d, 24));
         let ty = area.top + (view_h - th) * st.scroll / st.max_scroll;
         let x = area.right + px(d, 6);
-        round(dc, &RECT { left: x, top: ty, right: x + px(d, 3), bottom: ty + th }, mix(BG, TEXT, 0.25), px(d, 3));
+        round(dc, &RECT { left: x, top: ty, right: x + px(d, 3), bottom: ty + th }, mix(pal().bg, pal().text, 0.25), px(d, 3));
     }
     // Weggescrollt, während die Antwort noch läuft oder darunter mehr steht:
     // Knopf zurück ans Ende.
@@ -1741,9 +1740,9 @@ unsafe fn draw_answer(st: &mut State, dc: HDC, f: &Fonts, w: i32, top: i32, bott
         let s = px(d, 32);
         let r = RECT { left: (area.left + area.right - s) / 2, top: area.bottom - s - px(d, 4), right: (area.left + area.right + s) / 2, bottom: area.bottom - px(d, 4) };
         let hov = inside(&r, st.mouse.0, st.mouse.1);
-        round(dc, &r, if hov { ACTIVE } else { HOVER }, s);
-        outline(dc, &r, BORDER, s);
-        text(dc, "\u{E74B}", &r, f.icons_small, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        round(dc, &r, if hov { pal().active } else { pal().hover }, s);
+        outline(dc, &r, pal().border, s);
+        text(dc, "\u{E74B}", &r, f.icons_small, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         st.hits.push((r, Act::ScrollEnd));
     }
     st.chat_layout = Some((key, layout));
@@ -2826,13 +2825,7 @@ pub unsafe fn create(inst: HINSTANCE) {
         return;
     }
     crate::anim::make_opaque(hwnd);
-    // Abgerundete Ecken und dezenter Rand wie bei Windows-11-Flyouts.
-    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-    const DWMWA_BORDER_COLOR: u32 = 34;
-    let round_pref: u32 = 2;
-    let border = BORDER;
-    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as _, 4);
+    popup_frame(hwnd);
 
     // Der App-Katalog wird erst beim Öffnen gelesen (ensure_catalog).
     let st = State::new(Vec::new(), Vec::new(), load_launches());

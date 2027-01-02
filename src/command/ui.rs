@@ -11,7 +11,6 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
@@ -472,9 +471,7 @@ unsafe fn open() {
         return;
     }
     let dpi = GetDpiForWindow(h);
-    let round_pref: u32 = 2;
-    DwmSetWindowAttribute(h, 33, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(h, 34, &BORDER as *const _ as _, 4);
+    popup_frame(h);
     let mut st = State {
         page: Page::Commands,
         activity: Vec::new(),
@@ -1019,11 +1016,11 @@ const LINE: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NO
 
 unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
     let (d, f) = (st.dpi, &st.fonts);
-    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
+    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().bg);
 
     // Search box over the whole width.
     let field = RECT { left: 0, top: 0, right: w, bottom: px(d, FIELD_H) };
-    text(dc, "\u{E721}", &RECT { left: px(d, 20), ..field }, f.icons_big, SUBTEXT, LINE);
+    text(dc, "\u{E721}", &RECT { left: px(d, 20), ..field }, f.icons_big, pal().subtext, LINE);
     let tr = RECT { left: px(d, 56), right: w - px(d, 20), ..field };
     let tw = text_width(dc, &st.text, f.input);
     if st.text.is_empty() {
@@ -1032,30 +1029,30 @@ unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
             Page::Timeline { .. } => t!("Aktivitätsverlauf durchsuchen", "Search the activity timeline").to_string(),
             Page::Send => tf!("{} senden an …", "Send {} to…", st.items.label()),
         };
-        text(dc, &hint, &tr, f.input, DIM, LINE);
+        text(dc, &hint, &tr, f.input, pal().dim, LINE);
     } else {
         if st.select_all {
             let sel = RECT { left: tr.left - px(d, 1), top: field.top + px(d, 16), right: tr.left + tw.min(tr.right - tr.left) + px(d, 1), bottom: field.bottom - px(d, 16) };
-            fill(dc, &sel, mix(BG, accent(), 0.55));
+            fill(dc, &sel, mix(pal().bg, accent(), 0.55));
         }
         // Long text: the end stays visible, that is where typing happens.
         let flags = if tw > tr.right - tr.left { DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX } else { LINE };
-        text(dc, &st.text, &tr, f.input, TEXT, flags);
+        text(dc, &st.text, &tr, f.input, pal().text, flags);
     }
     let cx = (tr.left + tw).min(tr.right);
-    fill(dc, &RECT { left: cx, top: field.top + px(d, 17), right: cx + px(d, 1).max(1), bottom: field.bottom - px(d, 17) }, TEXT);
-    fill(dc, &RECT { left: 0, top: field.bottom, right: w, bottom: field.bottom + 1 }, BORDER);
+    fill(dc, &RECT { left: cx, top: field.top + px(d, 17), right: cx + px(d, 1).max(1), bottom: field.bottom - px(d, 17) }, pal().text);
+    fill(dc, &RECT { left: 0, top: field.bottom, right: w, bottom: field.bottom + 1 }, pal().border);
 
     let area = list_area(d, &RECT { left: 0, top: 0, right: w, bottom: h });
     draw_rows(st, dc, &area);
 
     // Footer: outcome of the last command, else the keys.
     let foot = RECT { left: 0, top: area.bottom, right: w, bottom: h };
-    fill(dc, &foot, PANEL);
-    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, BORDER);
+    fill(dc, &foot, pal().panel);
+    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, pal().border);
     let fr = RECT { left: px(d, 20), right: w - px(d, 20), ..foot };
     match &st.status {
-        Some((s, warn)) => text(dc, s, &fr, f.small, if *warn { rgb(255, 185, 0) } else { accent() }, LINE),
+        Some((s, warn)) => text(dc, s, &fr, f.small, if *warn { pal().warn() } else { accent() }, LINE),
         None => {
             let app = nth(&st.groups, st.sel).is_some_and(|c| matches!(c.action, Action::App(_)));
             let file = nth(&st.groups, st.sel).is_some_and(|c| matches!(&c.action, Action::Path(p) if !p.to_lowercase().ends_with(".lnk")));
@@ -1066,7 +1063,7 @@ unsafe fn draw(st: &State, dc: HDC, w: i32, h: i32) {
             } else {
                 t!("Enter ausführen   Tab nächster Bereich   Esc zurück", "Enter run   Tab next section   Esc back")
             };
-            text(dc, keys, &fr, f.small, SUBTEXT, LINE);
+            text(dc, keys, &fr, f.small, pal().subtext, LINE);
         }
     }
 }
@@ -1077,7 +1074,7 @@ unsafe fn draw_rows(st: &State, dc: HDC, area: &RECT) {
     IntersectClipRect(dc, area.left, area.top, area.right, area.bottom);
     if st.groups.is_empty() {
         let label = if st.loaded { t!("Keine Treffer", "No results") } else { t!("Apps werden gelesen …", "Reading apps …") };
-        text(dc, label, &RECT { bottom: area.top + px(d, 80), ..*area }, f.normal, DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(dc, label, &RECT { bottom: area.top + px(d, 80), ..*area }, f.normal, pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
     for (row, y, h) in rows(&st.groups, d) {
         let top = area.top + y - st.scroll;
@@ -1088,7 +1085,7 @@ unsafe fn draw_rows(st: &State, dc: HDC, area: &RECT) {
             Row::Head(g) => {
                 let r = RECT { left: px(d, 20), top, right: area.right - px(d, 20), bottom: top + h };
                 let heading = st.headings.get(g).map_or(st.groups[g].0.label(), String::as_str);
-                text(dc, heading, &r, f.head, SUBTEXT, LINE);
+                text(dc, heading, &r, f.head, pal().subtext, LINE);
                 continue;
             }
             Row::Item(g, i, n) => (g, i, n),
@@ -1096,12 +1093,12 @@ unsafe fn draw_rows(st: &State, dc: HDC, area: &RECT) {
         let c = &st.groups[g].1[i];
         let r = RECT { left: px(d, PAD), top, right: area.right - px(d, PAD), bottom: top + h };
         if n == st.sel {
-            round(dc, &r, ACTIVE, px(d, 6));
+            round(dc, &r, pal().active, px(d, 6));
             // Accent mark of the selected row, as in Windows 11 lists.
             let mark = RECT { left: r.left, top: r.top + px(d, 12), right: r.left + px(d, 3), bottom: r.bottom - px(d, 12) };
             round(dc, &mark, accent(), px(d, 3));
         } else if st.hover == Some(n) {
-            round(dc, &r, HOVER, px(d, 6));
+            round(dc, &r, pal().hover, px(d, 6));
         }
         let size = px(d, 24);
         let (ix, iy) = (r.left + px(d, 12), r.top + (h - size) / 2);
@@ -1115,9 +1112,9 @@ unsafe fn draw_rows(st: &State, dc: HDC, area: &RECT) {
         let tw = text_width(dc, &c.title, f.normal).min(right - left);
         let room = right - left - tw - px(d, 16);
         let dw = if c.detail.is_empty() || room < px(d, 40) { 0 } else { text_width(dc, &c.detail, f.small).min(room) };
-        text(dc, &c.title, &RECT { left, right: left + tw + px(d, 2), ..r }, f.normal, TEXT, LINE);
+        text(dc, &c.title, &RECT { left, right: left + tw + px(d, 2), ..r }, f.normal, pal().text, LINE);
         if dw > 0 {
-            text(dc, &c.detail, &RECT { left: right - dw, right, ..r }, f.small, SUBTEXT, LINE);
+            text(dc, &c.detail, &RECT { left: right - dw, right, ..r }, f.small, pal().subtext, LINE);
         }
     }
     RestoreDC(dc, saved);

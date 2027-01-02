@@ -406,15 +406,15 @@ unsafe fn paint(hwnd: HWND) {
     paint_buffered(hwnd, |dc, w, h| {
         with(|s| {
             let d = s.dpi;
-            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, rgb(24, 24, 24));
+            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().gray(24));
             if s.tiles.is_empty() {
                 let r = RECT { left: 0, top: 0, right: w, bottom: h - px(d, STRIP_H) };
-                text(dc, t!("Keine Fenster auf diesem Desktop", "No windows on this desktop"), &r, s.big, SUBTEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                text(dc, t!("Keine Fenster auf diesem Desktop", "No windows on this desktop"), &r, s.big, pal().subtext, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             for (i, t) in s.tiles.iter().enumerate() {
                 let hover = inside(&t.cell, s.mouse.0, s.mouse.1);
                 if hover || i == s.selected {
-                    round(dc, &t.cell, rgb(48, 48, 48), px(d, 8));
+                    round(dc, &t.cell, pal().gray(48), px(d, 8));
                 }
                 if i == s.selected {
                     outline(dc, &t.cell, accent(), px(d, 8));
@@ -428,15 +428,16 @@ unsafe fn paint(hwnd: HWND) {
                     left += is + px(d, 8);
                 }
                 let row = RECT { left, top: t.close_rect.top, right: t.close_rect.left - px(d, 4), bottom: t.close_rect.bottom };
-                text(dc, &t.title, &row, s.font, TEXT, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                text(dc, &t.title, &row, s.font, pal().text, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
                 if hover {
-                    if inside(&t.close_rect, s.mouse.0, s.mouse.1) {
-                        round(dc, &t.close_rect, rgb(196, 43, 28), px(d, 4));
+                    let hot = inside(&t.close_rect, s.mouse.0, s.mouse.1);
+                    if hot {
+                        round(dc, &t.close_rect, CLOSE_RED, px(d, 4));
                     }
-                    text(dc, "\u{E8BB}", &t.close_rect, s.icons, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, "\u{E8BB}", &t.close_rect, s.icons, if hot { WHITE } else { pal().text }, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
                 if t.placeholder {
-                    round(dc, &t.thumb_rect, rgb(40, 40, 40), px(d, 6));
+                    round(dc, &t.thumb_rect, pal().gray(40), px(d, 6));
                     // Kein Live-Bild: großes App-Icon über der Beschriftung.
                     let r = t.thumb_rect;
                     let label = px(d, 22);
@@ -446,26 +447,26 @@ unsafe fn paint(hwnd: HWND) {
                         DrawIconEx(dc, (r.left + r.right - big) / 2, top, t.icon, big, big, 0, null_mut(), DI_NORMAL);
                     }
                     let line = RECT { top: top + big, bottom: top + big + label, ..r };
-                    text(dc, t!("Minimiert", "Minimized"), &line, s.font, DIM, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    text(dc, t!("Minimiert", "Minimized"), &line, s.font, pal().dim, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 }
             }
             for (i, r) in s.desks.iter().enumerate() {
                 let hover = inside(r, s.mouse.0, s.mouse.1);
-                round(dc, r, if hover { rgb(56, 56, 56) } else { rgb(40, 40, 40) }, px(d, 8));
+                round(dc, r, if hover { pal().gray(56) } else { pal().gray(40) }, px(d, 8));
                 if i == s.current {
                     outline(dc, r, accent(), px(d, 8));
                 }
                 let top = RECT { bottom: r.top + (r.bottom - r.top) * 3 / 5, ..*r };
                 let bottom = RECT { top: top.bottom - px(d, 4), ..*r };
-                text(dc, &tf!("Desktop {}", "Desktop {}", i + 1), &top, s.font, TEXT, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
+                text(dc, &tf!("Desktop {}", "Desktop {}", i + 1), &top, s.font, pal().text, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
                 let n = s.counts.get(i).copied().unwrap_or(0);
-                text(dc, &tf!("{} Fenster", "{} windows", n), &bottom, s.font, DIM, DT_CENTER | DT_TOP | DT_SINGLELINE);
+                text(dc, &tf!("{} Fenster", "{} windows", n), &bottom, s.font, pal().dim, DT_CENTER | DT_TOP | DT_SINGLELINE);
             }
             if s.add.right > s.add.left {
                 let hover = inside(&s.add, s.mouse.0, s.mouse.1);
-                round(dc, &s.add, if hover { rgb(56, 56, 56) } else { rgb(32, 32, 32) }, px(d, 8));
-                outline(dc, &s.add, rgb(70, 70, 70), px(d, 8));
-                text(dc, &format!("+  {}", t!("Neuer Desktop", "New desktop")), &s.add, s.font, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                round(dc, &s.add, if hover { pal().gray(56) } else { pal().gray(32) }, px(d, 8));
+                outline(dc, &s.add, pal().gray(70), px(d, 8));
+                text(dc, &format!("+  {}", t!("Neuer Desktop", "New desktop")), &s.add, s.font, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
         });
     });
@@ -474,8 +475,8 @@ unsafe fn paint(hwnd: HWND) {
 unsafe fn paint_osd(hwnd: HWND) {
     paint_buffered(hwnd, |dc, w, h| {
         with(|s| {
-            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, rgb(44, 44, 44));
-            text(dc, &s.osd_text, &RECT { left: 0, top: 0, right: w, bottom: h }, s.big, TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().gray(44));
+            text(dc, &s.osd_text, &RECT { left: 0, top: 0, right: w, bottom: h }, s.big, pal().text, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         });
     });
 }

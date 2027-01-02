@@ -24,7 +24,6 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 
 use windows::Devices::Radios::{Radio, RadioKind, RadioState};
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -331,15 +330,15 @@ unsafe fn tile(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), x: i32, y:
     let hov = enabled && inside(&r, st.mouse.0, st.mouse.1);
     let bg = match (on, hov) {
         (true, false) => accent(),
-        (true, true) => rgb(140, 200, 245),
-        (false, false) => HOVER,
-        (false, true) => ACTIVE,
+        (true, true) => pal().accent_hover(),
+        (false, false) => pal().hover,
+        (false, true) => pal().active,
     };
     round(dc, &r, bg, px(d, 8));
-    let fg = if !enabled { DIM } else if on { rgb(0, 0, 0) } else { TEXT };
+    let fg = if !enabled { pal().dim } else if on { pal().on_accent } else { pal().text };
     text(dc, glyph, &r, fonts.2, fg, CENTER);
     let lr = RECT { left: r.left - px(d, 4), top: r.bottom + px(d, 4), right: r.right + px(d, 4), bottom: r.bottom + px(d, 24) };
-    text(dc, label, &lr, fonts.1, if enabled { TEXT } else { DIM }, CENTER);
+    text(dc, label, &lr, fonts.1, if enabled { pal().text } else { pal().dim }, CENTER);
     if enabled {
         st.hits.push((r, act));
     }
@@ -352,8 +351,8 @@ unsafe fn split_tile(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), x: i
     let d = st.dpi;
     tile(st, dc, fonts, x, y, glyph, label, on, enabled, act);
     let r = RECT { left: x + px(d, TILE_W - SPLIT), top: y, right: x + px(d, TILE_W), bottom: y + px(d, TILE_H) };
-    let fg = if on { rgb(0, 0, 0) } else { TEXT };
-    fill(dc, &RECT { left: r.left, top: r.top + px(d, 10), right: r.left + 1, bottom: r.bottom - px(d, 10) }, if on { rgb(0, 0, 0) } else { DIM });
+    let fg = if on { pal().on_accent } else { pal().text };
+    fill(dc, &RECT { left: r.left, top: r.top + px(d, 10), right: r.left + 1, bottom: r.bottom - px(d, 10) }, if on { pal().on_accent } else { pal().dim });
     text(dc, "\u{E76C}", &r, fonts.1, fg, CENTER);
     // Nach der Kachel eingetragen: gewinnt beim Treffertest (`rev()`).
     st.hits.push((r, page));
@@ -367,18 +366,18 @@ unsafe fn switch(dc: HDC, d: u32, right: i32, cy: i32, on: bool) {
     if on {
         round(dc, &r, accent(), h);
         let kx = r.right - h / 2;
-        round(dc, &RECT { left: kx - k, top: cy - k, right: kx + k, bottom: cy + k }, rgb(0, 0, 0), 2 * k);
+        round(dc, &RECT { left: kx - k, top: cy - k, right: kx + k, bottom: cy + k }, pal().on_accent, 2 * k);
     } else {
-        outline(dc, &r, TEXT, h);
+        outline(dc, &r, pal().text, h);
         let kx = r.left + h / 2;
-        round(dc, &RECT { left: kx - k + 1, top: cy - k + 1, right: kx + k - 1, bottom: cy + k - 1 }, TEXT, 2 * k);
+        round(dc, &RECT { left: kx - k + 1, top: cy - k + 1, right: kx + k - 1, bottom: cy + k - 1 }, pal().text, 2 * k);
     }
 }
 
 /// Runder Knopf mit Symbol (Hover-Hintergrund), als Trefferfläche eingetragen.
 unsafe fn icon_button(st: &mut State, dc: HDC, font: HFONT, r: RECT, glyph: &str, color: COLORREF, act: Act) {
     if inside(&r, st.mouse.0, st.mouse.1) {
-        round(dc, &r, HOVER, px(st.dpi, 6));
+        round(dc, &r, pal().hover, px(st.dpi, 6));
     }
     text(dc, glyph, &r, font, color, CENTER);
     st.hits.push((r, act));
@@ -387,7 +386,7 @@ unsafe fn icon_button(st: &mut State, dc: HDC, font: HFONT, r: RECT, glyph: &str
 unsafe fn draw(st: &mut State, dc: HDC, w: i32, h: i32) {
     let Some(fonts) = st.fonts else { return };
     st.hits.clear();
-    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, BG);
+    fill(dc, &RECT { left: 0, top: 0, right: w, bottom: h }, pal().bg);
     match st.page {
         Some(Page::Audio(flow)) => draw_list(st, dc, fonts, w, flow),
         Some(Page::Bluetooth) => draw_bt(st, dc, fonts, w),
@@ -405,8 +404,8 @@ unsafe fn page_header(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: 
     let x0 = px(d, PAD);
     let y = px(d, PAD);
     let back = RECT { left: x0 - px(d, 6), top: y, right: x0 - px(d, 6) + px(d, CHEV), bottom: y + px(d, ROW) };
-    icon_button(st, dc, fonts.2, back, "\u{E72B}", TEXT, Act::Back);
-    text(dc, title, &RECT { left: back.right + px(d, 8), top: y, right: w - x0, bottom: y + px(d, ROW) }, fonts.0, TEXT, LINE);
+    icon_button(st, dc, fonts.2, back, "\u{E72B}", pal().text, Act::Back);
+    text(dc, title, &RECT { left: back.right + px(d, 8), top: y, right: w - x0, bottom: y + px(d, ROW) }, fonts.0, pal().text, LINE);
     y + px(d, ROW + ROW_GAP)
 }
 
@@ -416,7 +415,7 @@ unsafe fn list_row(st: &mut State, dc: HDC, w: i32, ry: i32, act: Act) -> RECT {
     let x0 = px(d, PAD);
     let r = RECT { left: x0 - px(d, 6), top: ry, right: w - x0 + px(d, 6), bottom: ry + px(d, DEV_ROW - 4) };
     if inside(&r, st.mouse.0, st.mouse.1) {
-        round(dc, &r, ACTIVE, px(d, 6));
+        round(dc, &r, pal().active, px(d, 6));
     }
     st.hits.push((r, act));
     r
@@ -446,7 +445,7 @@ unsafe fn draw_bt(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32)
         }
     };
     if let Some(m) = msg {
-        text(dc, m, &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) }, fonts.0, DIM, LINE);
+        text(dc, m, &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) }, fonts.0, pal().dim, LINE);
         return;
     }
     let rows: Vec<(String, bool, bool)> = st.bt.iter().flatten().take(MAX_DEVICES).map(|b| (b.name.clone(), b.connected, b.audio)).collect();
@@ -454,10 +453,10 @@ unsafe fn draw_bt(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32)
     for (i, (name, connected, audio)) in rows.into_iter().enumerate() {
         let r = list_row(st, dc, w, ry, Act::BtDevice(i));
         let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
-        text(dc, if audio { "\u{E7F6}" } else { "\u{E702}" }, &ir, fonts.2, if connected { accent() } else { TEXT }, CENTER);
+        text(dc, if audio { "\u{E7F6}" } else { "\u{E702}" }, &ir, fonts.2, if connected { accent() } else { pal().text }, CENTER);
         let mid = (r.top + r.bottom) / 2;
         let nr = RECT { left: ir.right + px(d, 8), top: r.top + px(d, 2), right: r.right - px(d, 8), bottom: mid + px(d, 2) };
-        text(dc, &name, &nr, fonts.0, TEXT, LINE);
+        text(dc, &name, &nr, fonts.0, pal().text, LINE);
         let status = if busy == Some(i) {
             if connected { t!("Wird getrennt …", "Disconnecting…") } else { t!("Wird verbunden …", "Connecting…") }
         } else if connected {
@@ -465,7 +464,7 @@ unsafe fn draw_bt(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32)
         } else {
             t!("Gekoppelt", "Paired")
         };
-        text(dc, status, &RECT { top: mid, bottom: r.bottom - px(d, 2), ..nr }, fonts.1, DIM, LINE);
+        text(dc, status, &RECT { top: mid, bottom: r.bottom - px(d, 2), ..nr }, fonts.1, pal().dim, LINE);
         ry += px(d, DEV_ROW);
     }
 }
@@ -484,16 +483,16 @@ unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w
     let ry = page_header(st, dc, fonts, w, t!("WLAN", "Wi-Fi"));
     let empty = RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) };
     if st.radios.is_some_and(|b| b & WIFI_ON == 0) {
-        text(dc, t!("WLAN ist ausgeschaltet", "Wi-Fi is turned off"), &empty, fonts.0, DIM, LINE);
+        text(dc, t!("WLAN ist ausgeschaltet", "Wi-Fi is turned off"), &empty, fonts.0, pal().dim, LINE);
         return;
     }
     let rows: Vec<(String, u32, bool, bool)> = match &st.networks {
         None => {
-            text(dc, t!("Suche Netzwerke …", "Looking for networks…"), &empty, fonts.0, DIM, LINE);
+            text(dc, t!("Suche Netzwerke …", "Looking for networks…"), &empty, fonts.0, pal().dim, LINE);
             return;
         }
         Some(v) if v.is_empty() => {
-            text(dc, t!("Keine Netzwerke gefunden", "No networks found"), &empty, fonts.0, DIM, LINE);
+            text(dc, t!("Keine Netzwerke gefunden", "No networks found"), &empty, fonts.0, pal().dim, LINE);
             return;
         }
         Some(v) => v.iter().take(MAX_DEVICES).map(|n| (n.ssid.clone(), n.signal, n.secured, n.connected)).collect(),
@@ -505,18 +504,18 @@ unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w
         let r = RECT { left: x0 - px(d, 6), top, right: w - x0 + px(d, 6), bottom: top + px(d, DEV_ROW - 4) };
         let hov = inside(&r, st.mouse.0, st.mouse.1);
         if hov || connected || pw_for == Some(i) {
-            round(dc, &RECT { bottom: if pw_for == Some(i) { r.bottom + px(d, PW_H) } else { r.bottom }, ..r }, if hov && !connected { ACTIVE } else { HOVER }, px(d, 6));
+            round(dc, &RECT { bottom: if pw_for == Some(i) { r.bottom + px(d, PW_H) } else { r.bottom }, ..r }, if hov && !connected { pal().active } else { pal().hover }, px(d, 6));
         }
         if connected {
             let m = (r.top + r.bottom) / 2;
             round(dc, &RECT { left: r.left + px(d, 2), top: m - px(d, 8), right: r.left + px(d, 5), bottom: m + px(d, 8) }, accent(), px(d, 3));
         }
         let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
-        text(dc, crate::wifi::glyph(signal), &ir, fonts.2, TEXT, CENTER);
+        text(dc, crate::wifi::glyph(signal), &ir, fonts.2, pal().text, CENTER);
         if secured {
             // Kleines Schloss unten rechts am Signalsymbol.
             let lr = RECT { left: ir.right - px(d, 14), top: r.top + px(d, 18), right: ir.right + px(d, 2), bottom: r.bottom - px(d, 2) };
-            text(dc, "\u{E72E}", &lr, fonts.1, SUBTEXT, CENTER);
+            text(dc, "\u{E72E}", &lr, fonts.1, pal().subtext, CENTER);
         }
         let mut right = r.right - px(d, 8);
         if connected {
@@ -524,8 +523,8 @@ unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w
             let label = t!("Trennen", "Disconnect");
             let tw = text_width(dc, label, fonts.1) + px(d, 20);
             let b = RECT { left: r.right - px(d, 6) - tw, top: r.top + px(d, 6), right: r.right - px(d, 6), bottom: r.bottom - px(d, 6) };
-            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { ACTIVE } else { BORDER }, px(d, 4));
-            text(dc, label, &b, fonts.1, TEXT, CENTER);
+            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { pal().active } else { pal().border }, px(d, 4));
+            text(dc, label, &b, fonts.1, pal().text, CENTER);
             st.hits.push((b, Act::Disconnect(i)));
             right = b.left - px(d, 6);
         }
@@ -544,11 +543,11 @@ unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w
         match status {
             Some(sub) => {
                 let mid = (r.top + r.bottom) / 2;
-                text(dc, &ssid, &RECT { bottom: mid + px(d, 2), ..tr }, fonts.0, TEXT, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
-                let c = if pw_error && pw_for == Some(i) { rgb(255, 153, 164) } else { SUBTEXT };
+                text(dc, &ssid, &RECT { bottom: mid + px(d, 2), ..tr }, fonts.0, pal().text, DT_LEFT | DT_BOTTOM | DT_SINGLELINE | DT_END_ELLIPSIS);
+                let c = if pw_error && pw_for == Some(i) { pal().error() } else { pal().subtext };
                 text(dc, sub, &RECT { top: mid + px(d, 2), ..tr }, fonts.1, c, DT_LEFT | DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
             }
-            None => text(dc, &ssid, &tr, fonts.0, TEXT, LINE),
+            None => text(dc, &ssid, &tr, fonts.0, pal().text, LINE),
         }
         if !connected {
             st.hits.push((r, Act::Network(i)));
@@ -556,9 +555,9 @@ unsafe fn draw_networks(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w
         if pw_for == Some(i) {
             // Feldhintergrund (das EDIT liegt darin) und „Verbinden“.
             let (f, b) = pw_rects(d, w, top);
-            round(dc, &RECT { left: f.left - px(d, 6), top: f.top - px(d, 4), right: f.right + px(d, 6), bottom: f.bottom + px(d, 4) }, ACTIVE, px(d, 4));
-            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { rgb(140, 200, 245) } else { accent() }, px(d, 4));
-            text(dc, t!("Verbinden", "Connect"), &b, fonts.1, rgb(0, 0, 0), CENTER);
+            round(dc, &RECT { left: f.left - px(d, 6), top: f.top - px(d, 4), right: f.right + px(d, 6), bottom: f.bottom + px(d, 4) }, pal().active, px(d, 4));
+            round(dc, &b, if inside(&b, st.mouse.0, st.mouse.1) { pal().accent_hover() } else { accent() }, px(d, 4));
+            text(dc, t!("Verbinden", "Connect"), &b, fonts.1, pal().on_accent, CENTER);
             st.hits.push((b, Act::PwSubmit));
         }
     }
@@ -582,8 +581,8 @@ unsafe fn draw_access(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: 
     for (i, (_, de, en)) in ACCESS.iter().enumerate() {
         let r = list_row(st, dc, w, ry, Act::AccessRow(i));
         let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
-        text(dc, glyphs[i], &ir, fonts.2, TEXT, CENTER);
-        text(dc, if crate::i18n::en() { en } else { de }, &RECT { left: ir.right + px(d, 8), right: r.right - px(d, 56), ..r }, fonts.0, TEXT, LINE);
+        text(dc, glyphs[i], &ir, fonts.2, pal().text, CENTER);
+        text(dc, if crate::i18n::en() { en } else { de }, &RECT { left: ir.right + px(d, 8), right: r.right - px(d, 56), ..r }, fonts.0, pal().text, LINE);
         switch(dc, d, r.right - px(d, 8), (r.top + r.bottom) / 2, st.access[i]);
         ry += px(d, DEV_ROW);
     }
@@ -596,7 +595,7 @@ unsafe fn draw_power(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i
     let mut ry = page_header(st, dc, fonts, w, t!("Akku und Energie", "Power & battery"));
     if let Some((p, charging, left, saver)) = st.battery {
         let r = RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) };
-        text(dc, &status::battery_glyph(p, charging), &RECT { right: x0 + px(d, 32), ..r }, fonts.2, TEXT, LINE);
+        text(dc, &status::battery_glyph(p, charging), &RECT { right: x0 + px(d, 32), ..r }, fonts.2, pal().text, LINE);
         let mut line = format!("{p} %");
         if charging {
             line.push_str(&tf!(" · lädt", " · charging"));
@@ -606,10 +605,10 @@ unsafe fn draw_power(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i
         if saver {
             line.push_str(&tf!(" · Energiesparen an", " · energy saver on"));
         }
-        text(dc, &line, &RECT { left: x0 + px(d, 36), ..r }, fonts.0, TEXT, LINE);
+        text(dc, &line, &RECT { left: x0 + px(d, 36), ..r }, fonts.0, pal().text, LINE);
         ry += px(d, DEV_ROW);
     }
-    text(dc, t!("Energiemodus", "Power mode"), &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, ROW) }, fonts.1, DIM, LINE);
+    text(dc, t!("Energiemodus", "Power mode"), &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, ROW) }, fonts.1, pal().dim, LINE);
     ry += px(d, ROW);
     for (i, m) in crate::qsys::PowerMode::ALL.into_iter().enumerate() {
         let r = list_row(st, dc, w, ry, Act::PowerMode(i));
@@ -617,13 +616,13 @@ unsafe fn draw_power(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i
         if cur {
             let mid = (r.top + r.bottom) / 2;
             round(dc, &RECT { left: r.left + px(d, 2), top: mid - px(d, 8), right: r.left + px(d, 5), bottom: mid + px(d, 8) }, accent(), px(d, 3));
-            text(dc, "\u{E73E}", &RECT { left: r.right - px(d, 36), right: r.right - px(d, 4), ..r }, fonts.2, TEXT, CENTER);
+            text(dc, "\u{E73E}", &RECT { left: r.right - px(d, 36), right: r.right - px(d, 4), ..r }, fonts.2, pal().text, CENTER);
         }
-        text(dc, m.label(), &RECT { left: r.left + px(d, 16), right: r.right - px(d, 40), ..r }, fonts.0, TEXT, LINE);
+        text(dc, m.label(), &RECT { left: r.left + px(d, 16), right: r.right - px(d, 40), ..r }, fonts.0, pal().text, LINE);
         ry += px(d, DEV_ROW);
     }
     if st.power.is_none() {
-        text(dc, t!("Energiemodus hier nicht verfügbar", "Power mode not available here"), &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, ROW) }, fonts.1, DIM, LINE);
+        text(dc, t!("Energiemodus hier nicht verfügbar", "Power mode not available here"), &RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, ROW) }, fonts.1, pal().dim, LINE);
     }
 }
 
@@ -638,7 +637,7 @@ unsafe fn draw_list(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
     let mut ry = page_header(st, dc, fonts, w, title);
     if st.devices.is_empty() {
         let r = RECT { left: x0, top: ry, right: w - x0, bottom: ry + px(d, DEV_ROW) };
-        text(dc, t!("Keine Geräte gefunden", "No devices found"), &r, fonts.0, DIM, LINE);
+        text(dc, t!("Keine Geräte gefunden", "No devices found"), &r, fonts.0, pal().dim, LINE);
         return;
     }
     let rows: Vec<(String, &'static str, bool)> = st.devices.iter().take(MAX_DEVICES).map(|dv| (dv.name.clone(), audio::glyph(dv.kind), dv.default)).collect();
@@ -646,7 +645,7 @@ unsafe fn draw_list(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
         let r = RECT { left: x0 - px(d, 6), top: ry, right: w - x0 + px(d, 6), bottom: ry + px(d, DEV_ROW - 4) };
         let hov = inside(&r, st.mouse.0, st.mouse.1);
         if hov || default {
-            round(dc, &r, if hov { ACTIVE } else { HOVER }, px(d, 6));
+            round(dc, &r, if hov { pal().active } else { pal().hover }, px(d, 6));
         }
         if default {
             // Akzentstrich links wie bei Windows.
@@ -654,12 +653,12 @@ unsafe fn draw_list(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
             round(dc, &RECT { left: r.left + px(d, 2), top: m - px(d, 8), right: r.left + px(d, 5), bottom: m + px(d, 8) }, accent(), px(d, 3));
         }
         let ir = RECT { left: r.left + px(d, 8), right: r.left + px(d, 40), ..r };
-        text(dc, glyph, &ir, fonts.2, TEXT, CENTER);
+        text(dc, glyph, &ir, fonts.2, pal().text, CENTER);
         let check = RECT { left: r.right - px(d, 36), right: r.right - px(d, 4), ..r };
         if default {
-            text(dc, "\u{E73E}", &check, fonts.2, TEXT, CENTER);
+            text(dc, "\u{E73E}", &check, fonts.2, pal().text, CENTER);
         }
-        text(dc, &name, &RECT { left: ir.right + px(d, 8), right: check.left - px(d, 4), ..r }, fonts.0, TEXT, LINE);
+        text(dc, &name, &RECT { left: ir.right + px(d, 8), right: check.left - px(d, 4), ..r }, fonts.0, pal().text, LINE);
         st.hits.push((r, Act::Device(i)));
         ry += px(d, DEV_ROW);
     }
@@ -697,21 +696,21 @@ unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
     // Lautstärke
     let vy = y + px(d, TILES_H + 16);
     let mute = RECT { left: x0, top: vy, right: x0 + px(d, ROW), bottom: vy + px(d, ROW) };
-    icon_button(st, dc, fonts.2, mute, status::volume_glyph(s.volume, s.muted), TEXT, Act::Mute);
+    icon_button(st, dc, fonts.2, mute, status::volume_glyph(s.volume, s.muted), pal().text, Act::Mute);
     let chev = RECT { left: w - px(d, PAD + CHEV), top: vy, right: w - px(d, PAD), bottom: vy + px(d, ROW) };
-    icon_button(st, dc, fonts.2, chev, "\u{E76C}", TEXT, Act::List(Flow::Output));
+    icon_button(st, dc, fonts.2, chev, "\u{E76C}", pal().text, Act::List(Flow::Output));
     let pct = RECT { left: chev.left - px(d, 40), top: vy, right: chev.left - px(d, 4), bottom: vy + px(d, ROW) };
-    text(dc, &format!("{}", (s.volume * 100.0).round() as i32), &pct, fonts.0, TEXT, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    text(dc, &format!("{}", (s.volume * 100.0).round() as i32), &pct, fonts.0, pal().text, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     let track = RECT { left: mute.right + px(d, 12), top: vy, right: pct.left - px(d, 12), bottom: vy + px(d, ROW) };
     st.track = track;
     let cy = (track.top + track.bottom) / 2;
     let th = px(d, 4).max(2);
-    round(dc, &RECT { left: track.left, top: cy - th / 2, right: track.right, bottom: cy + th / 2 }, DIM, th);
+    round(dc, &RECT { left: track.left, top: cy - th / 2, right: track.right, bottom: cy + th / 2 }, pal().dim, th);
     let v = if s.muted { 0.0 } else { s.volume };
     let kx = track.left + ((track.right - track.left) as f32 * v) as i32;
     round(dc, &RECT { left: track.left, top: cy - th / 2, right: kx, bottom: cy + th / 2 }, accent(), th);
     let k = px(d, 10);
-    round(dc, &RECT { left: kx - k, top: cy - k, right: kx + k, bottom: cy + k }, rgb(69, 69, 69), 2 * k);
+    round(dc, &RECT { left: kx - k, top: cy - k, right: kx + k, bottom: cy + k }, pal().gray(69), 2 * k);
     let ki = px(d, if st.dragging { 7 } else { 5 });
     round(dc, &RECT { left: kx - ki, top: cy - ki, right: kx + ki, bottom: cy + ki }, accent(), 2 * ki);
     st.hits.push((track, Act::Slider));
@@ -722,11 +721,11 @@ unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
     match st.mic {
         Some(muted) => {
             if muted {
-                round(dc, &mic, ACTIVE, px(d, 6));
+                round(dc, &mic, pal().active, px(d, 6));
             }
-            icon_button(st, dc, fonts.2, mic, if muted { "\u{EC54}" } else { "\u{E720}" }, TEXT, Act::MicMute);
+            icon_button(st, dc, fonts.2, mic, if muted { "\u{EC54}" } else { "\u{E720}" }, pal().text, Act::MicMute);
         }
-        None => text(dc, "\u{E720}", &mic, fonts.2, DIM, CENTER),
+        None => text(dc, "\u{E720}", &mic, fonts.2, pal().dim, CENTER),
     }
     let mchev = RECT { left: w - px(d, PAD + CHEV), top: my, right: w - px(d, PAD), bottom: my + px(d, ROW) };
     let label = RECT { left: mic.right + px(d, 12), top: my, right: mchev.left - px(d, 4), bottom: my + px(d, ROW) };
@@ -736,22 +735,22 @@ unsafe fn draw_main(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i3
         (Some(n), Some(false)) => n.clone(),
         (None, Some(_)) => t!("Mikrofon", "Microphone").to_string(),
     };
-    text(dc, &name, &label, fonts.1, if st.mic.is_some() { TEXT } else { DIM }, LINE);
+    text(dc, &name, &label, fonts.1, if st.mic.is_some() { pal().text } else { pal().dim }, LINE);
     // Name und „>“ öffnen beide die Liste.
     st.hits.push((label, Act::List(Flow::Input)));
-    icon_button(st, dc, fonts.2, mchev, "\u{E76C}", TEXT, Act::List(Flow::Input));
+    icon_button(st, dc, fonts.2, mchev, "\u{E76C}", pal().text, Act::List(Flow::Input));
 }
 
 unsafe fn draw_footer(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: i32, h: i32) {
     let d = st.dpi;
     let s = st.status.clone().unwrap_or(Status { net: Net::Offline, volume: 0.0, muted: true, battery: None });
     let foot = RECT { left: 0, top: h - px(d, FOOT), right: w, bottom: h };
-    fill(dc, &foot, PANEL);
-    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, BORDER);
+    fill(dc, &foot, pal().panel);
+    fill(dc, &RECT { bottom: foot.top + 1, ..foot }, pal().border);
     if let Some(page) = st.page {
         let r = RECT { left: px(d, PAD - 6), top: foot.top + px(d, 8), right: w - px(d, PAD + 44), bottom: h - px(d, 8) };
         if inside(&r, st.mouse.0, st.mouse.1) {
-            round(dc, &r, HOVER, px(d, 6));
+            round(dc, &r, pal().hover, px(d, 6));
         }
         let label = match page {
             Page::Audio(_) => t!("Weitere Lautstärkeeinstellungen", "More volume settings"),
@@ -760,32 +759,32 @@ unsafe fn draw_footer(st: &mut State, dc: HDC, fonts: (HFONT, HFONT, HFONT), w: 
             Page::Access => t!("Weitere Einstellungen für Barrierefreiheit", "More accessibility settings"),
             Page::Power => t!("Einstellungen für Akku und Energie", "Power & battery settings"),
         };
-        text(dc, label, &RECT { left: r.left + px(d, 8), ..r }, fonts.0, TEXT, LINE);
+        text(dc, label, &RECT { left: r.left + px(d, 8), ..r }, fonts.0, pal().text, LINE);
         st.hits.push((r, Act::MoreSound));
     } else if let Some((p, charging)) = s.battery {
         let br = RECT { left: px(d, PAD - 6), top: foot.top + px(d, 8), right: px(d, PAD + 110), bottom: h - px(d, 8) };
         if inside(&br, st.mouse.0, st.mouse.1) {
-            round(dc, &br, HOVER, px(d, 6));
+            round(dc, &br, pal().hover, px(d, 6));
         }
-        text(dc, &status::battery_glyph(p, charging), &RECT { left: br.left + px(d, 8), ..br }, fonts.2, TEXT, LINE);
+        text(dc, &status::battery_glyph(p, charging), &RECT { left: br.left + px(d, 8), ..br }, fonts.2, pal().text, LINE);
         let label = if charging { tf!("{p} % · lädt", "{p}% · charging") } else { format!("{p} %") };
-        text(dc, &label, &RECT { left: br.left + px(d, 34), ..br }, fonts.0, TEXT, LINE);
+        text(dc, &label, &RECT { left: br.left + px(d, 34), ..br }, fonts.0, pal().text, LINE);
         st.hits.push((br, Act::Battery));
     } else {
         // Ohne Akku: Energiemodus trotzdem erreichbar.
         let br = RECT { left: px(d, PAD - 6), top: foot.top + px(d, 8), right: px(d, PAD + 110), bottom: h - px(d, 8) };
         if inside(&br, st.mouse.0, st.mouse.1) {
-            round(dc, &br, HOVER, px(d, 6));
+            round(dc, &br, pal().hover, px(d, 6));
         }
-        text(dc, "\u{E945}", &RECT { left: br.left + px(d, 8), ..br }, fonts.2, TEXT, LINE);
-        text(dc, t!("Energie", "Power"), &RECT { left: br.left + px(d, 34), ..br }, fonts.0, TEXT, LINE);
+        text(dc, "\u{E945}", &RECT { left: br.left + px(d, 8), ..br }, fonts.2, pal().text, LINE);
+        text(dc, t!("Energie", "Power"), &RECT { left: br.left + px(d, 34), ..br }, fonts.0, pal().text, LINE);
         st.hits.push((br, Act::Battery));
     }
     let gear = RECT { left: w - px(d, PAD + 36), top: foot.top + px(d, 8), right: w - px(d, PAD - 4), bottom: h - px(d, 8) };
     if inside(&gear, st.mouse.0, st.mouse.1) {
-        round(dc, &gear, HOVER, px(d, 6));
+        round(dc, &gear, pal().hover, px(d, 6));
     }
-    text(dc, "\u{E713}", &gear, fonts.2, TEXT, CENTER);
+    text(dc, "\u{E713}", &gear, fonts.2, pal().text, CENTER);
     st.hits.push((gear, Act::Settings));
 }
 
@@ -1168,15 +1167,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_CTLCOLOREDIT => {
-            static BRUSH: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
-            let mut b = BRUSH.load(Ordering::Relaxed);
-            if b.is_null() {
-                // Einmal angelegt, lebt so lange wie das Programm.
-                b = CreateSolidBrush(ACTIVE);
-                BRUSH.store(b, Ordering::Relaxed);
+            thread_local! {
+                /// (Farbe, Pinsel): einmal angelegt, neu nur bei anderer Farbe.
+                static BRUSH: std::cell::Cell<(COLORREF, HBRUSH)> = const { std::cell::Cell::new((0, null_mut())) };
             }
-            SetTextColor(wp as HDC, TEXT);
-            SetBkColor(wp as HDC, ACTIVE);
+            let (color, mut b) = BRUSH.get();
+            if b.is_null() || color != pal().active {
+                if !b.is_null() {
+                    DeleteObject(b);
+                }
+                b = CreateSolidBrush(pal().active);
+                BRUSH.set((pal().active, b));
+            }
+            SetTextColor(wp as HDC, pal().text);
+            SetBkColor(wp as HDC, pal().active);
             b as LRESULT
         }
         WM_BTLIST => {
@@ -1505,10 +1509,7 @@ pub unsafe fn create(inst: HINSTANCE) {
         return;
     }
     crate::anim::make_opaque(hwnd);
-    let round_pref: u32 = 2;
-    let border = BORDER;
-    DwmSetWindowAttribute(hwnd, 33, &round_pref as *const _ as _, 4);
-    DwmSetWindowAttribute(hwnd, 34, &border as *const _ as _, 4);
+    popup_frame(hwnd);
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             dpi: 0,

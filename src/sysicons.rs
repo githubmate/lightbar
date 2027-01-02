@@ -60,7 +60,7 @@ pub fn radios_changed(bt_on: bool) {
     }
 }
 
-/// White glyph from the icon font as an alpha icon (`size` pixels).
+/// Glyph from the icon font in the text color as an alpha icon (`size` pixels).
 unsafe fn glyph_icon(glyph: &str, size: i32) -> HICON {
     let screen = GetDC(null_mut());
     let dc = CreateCompatibleDC(screen);
@@ -82,11 +82,13 @@ unsafe fn glyph_icon(glyph: &str, size: i32) -> HICON {
     let w = w16(glyph);
     DrawTextW(dc, w.as_ptr(), (w.len() - 1) as i32, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     GdiFlush();
-    // Brightness becomes alpha: premultiplied white with the glyph's coverage.
+    // Brightness becomes alpha: premultiplied text color with the glyph's coverage.
+    let c = pal().text;
+    let (cr, cg, cb) = (c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff);
     let px = std::slice::from_raw_parts_mut(bits as *mut u32, (size * size) as usize);
     for p in px.iter_mut() {
         let a = (*p & 0xff).max((*p >> 8) & 0xff).max((*p >> 16) & 0xff);
-        *p = (a << 24) | (a << 16) | (a << 8) | a;
+        *p = (a << 24) | ((cr * a / 255) << 16) | ((cg * a / 255) << 8) | (cb * a / 255);
     }
     SelectObject(dc, of);
     DeleteObject(font);
@@ -108,6 +110,30 @@ unsafe fn nid(uid: u32) -> NOTIFYICONDATAW {
     n
 }
 
+fn glyph_of(uid: u32) -> &'static str {
+    if uid == UID_BT { "\u{E702}" } else { "\u{E88E}" }
+}
+
+/// Text color changed (`theme`): draw the shown icons again.
+pub unsafe fn recolor() {
+    let shown: Vec<(u32, HICON)> = SHOWN.with(|s| s.borrow().clone());
+    for (uid, old) in shown {
+        let icon = glyph_icon(glyph_of(uid), 32);
+        if icon.is_null() {
+            continue;
+        }
+        let mut n = nid(uid);
+        n.uFlags = NIF_ICON;
+        n.hIcon = icon;
+        // On failure the tray keeps showing its copy of the old icon.
+        let taken = Shell_NotifyIconW(NIM_MODIFY, &n) != 0;
+        if taken {
+            SHOWN.with(|s| s.borrow_mut().iter_mut().filter(|e| e.0 == uid).for_each(|e| e.1 = icon));
+        }
+        DestroyIcon(if taken { old } else { icon });
+    }
+}
+
 /// Icon `uid` zeigen bzw. entfernen.
 unsafe fn set_icon(uid: u32, show: bool) {
     let shown = SHOWN.with(|s| s.borrow().iter().any(|e| e.0 == uid));
@@ -127,11 +153,11 @@ unsafe fn set_icon(uid: u32, show: bool) {
         });
         return;
     }
-    let (glyph, tip) = match uid {
-        UID_BT => ("\u{E702}", t!("Bluetooth-Geräte", "Bluetooth devices")),
-        _ => ("\u{E88E}", t!("Hardware sicher entfernen und Medium auswerfen", "Safely Remove Hardware and Eject Media")),
+    let tip = match uid {
+        UID_BT => t!("Bluetooth-Geräte", "Bluetooth devices"),
+        _ => t!("Hardware sicher entfernen und Medium auswerfen", "Safely Remove Hardware and Eject Media"),
     };
-    let icon = glyph_icon(glyph, 32);
+    let icon = glyph_icon(glyph_of(uid), 32);
     if icon.is_null() {
         return;
     }
